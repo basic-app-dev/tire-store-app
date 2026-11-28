@@ -22,10 +22,9 @@ A single mixed checkout (`POST /checkout/sessions`) triggers an internal fan-out
 1. `automotive-operations` $\to$ Redis cart lookup (1 read).
 2. `automotive-operations` $\to$ `automotive-product` stock hold (1 write).
 3. `automotive-operations` $\to$ `store-management` bay hold (1 write).
-4. `automotive-operations` $\to$ Stripe API payment intent (1 external call).
-5. Payment capture $\to$ `automotive-product` confirm allocation (1 write).
-6. Payment capture $\to$ `store-management` confirm bay & appointment (1 local ACID write).
-7. Payment capture $\to$ Transactional outbox event insertion (1 local write).
+4. `automotive-operations` $\to$ Stripe API manual-capture `PaymentIntent` authorization (1 external call).
+5. `automotive-operations` $\to$ `automotive-product` confirm allocation (1 write) & `store-management` confirm bay/appointment (1 write) before 10m deadline.
+6. `automotive-operations` $\to$ Stripe API capture (1 external call) $\to$ immutable `order_invoices` + outbox event insertion (1 local write).
 - **Amplification Factor**: $1\text{ external checkout} \approx 7\text{ internal synchronous/asynchronous operations}$.
 
 ---
@@ -47,7 +46,7 @@ A single mixed checkout (`POST /checkout/sessions`) triggers an internal fan-out
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
 | **ACT-OPS-001** | Create Draft Order | Tier 2 | Write | 15 RPS | 60 ms | Snapshots agreed line prices |
 | **ACT-OPS-002** | Submit Checkout Session | Tier 1 | Write | 25 RPS | 120 ms | Partition multi-store carts |
-| **ACT-OPS-003** | Complete Payment & Capture | Tier 1 | Write | 20 RPS | 180 ms | Zero duplicate charges |
+| **ACT-OPS-003** | Authorize & Capture Checkout Payment | Tier 1 | Write | 20 RPS | 180 ms | Authorize $\to$ confirm holds $\to$ capture (`P6-DEC-01`) |
 | **ACT-OPS-010** | Create Work Order | Tier 2 | Write | 10 RPS | 80 ms | Single work order per visit |
 | **ACT-OPS-012** | Update Task Status | Tier 3 | Write | 30 RPS | 50 ms | Technicians edit assigned tasks |
 | **ACT-OPS-017** | Add Item to Active Cart | Tier 1 | Write | 150 RPS | 25 ms | Redis atomic update |

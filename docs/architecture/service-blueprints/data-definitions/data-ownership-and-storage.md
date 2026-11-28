@@ -24,7 +24,10 @@ Every piece of mutable business state has exactly one authoritative owning servi
 | **Commercial Order** | `automotive-operations`| Order & Fulfillment | PostgreSQL | UUID (`order_id`, single `store_id` per `P5-DEC-02`) | Customer, Staff, Accounting | Local ACID | 7 Years (Permanent) |
 | **Order Fulfillment Group** | *(Retired in V1 — `P5-DEC-04`)* | — | — | Single-store `orders` restored; physical vs service fulfillment separate internally | — | — | — |
 | **Order Line Snapshot** | `automotive-operations`| Order & Fulfillment | PostgreSQL | UUID (`order_line_id`) | Customer, Workshop, Invoicing| Immutable Snapshot | 7 Years |
-| **Checkout Saga State** | `automotive-operations`| Cart & Checkout | PostgreSQL | UUID (`saga_id`) | Recovery Daemon, Operations | Local ACID | 90 Days post-completion |
+| **Checkout Saga State** | `automotive-operations`| Cart & Checkout | PostgreSQL | UUID (`saga_id`, `step_id`) | Recovery Daemon, Operations | Local ACID | 90 Days post-completion |
+| **Payment Record & Operations** | `automotive-operations` | Order & Fulfillment | PostgreSQL | UUID (`payment_record_id`, `operation_id`), `stripe_payment_intent_id` | Checkout Saga, Reconciliation Worker | Local ACID | 7 Years (Permanent) |
+| **Payment Webhook Inbox** | `automotive-operations` | Order & Fulfillment | PostgreSQL | `stripe_event_id` (PK) | Webhook Handler (`ACT-OPS-008`), Recovery | Local ACID | 90 Days |
+| **Commercial Invoice & Refunds** | `automotive-operations` | Order & Fulfillment | PostgreSQL | UUID (`invoice_id`, `refund_id`), `invoice_number` | Customer, Staff, Reconciliation | Immutable Snapshot / ACID | 7 Years (Permanent) |
 | **Work Order Ticket** | `automotive-operations`| Work Order Execution| PostgreSQL | UUID (`work_order_id`) | Technicians, Store Staff | Local ACID / Pessimistic | 7 Years (Permanent) |
 | **Work Order Task Checklist** | `automotive-operations`| Work Order Execution| PostgreSQL | UUID (`task_id`) | Technicians, Shop Workers | Local ACID | 7 Years |
 | **Supplemental Repair Quote** | `automotive-operations`| Work Order Execution| PostgreSQL | UUID (`quote_id`, `revision`) | Customer, Service Advisor | Local ACID / Cryptographic | 7 Years |

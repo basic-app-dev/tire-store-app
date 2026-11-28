@@ -86,29 +86,28 @@ sequenceDiagram
     Note over Ops: Hold Bay + Appointment Atomically in Merged Store-Management
     Ops->>Store: POST /bays/reservations (Store #101, Slot, Vehicle, Services, expires_at)
     Store-->>Ops: 201 Created (BayHold #B101 + Appt #A101 HELD, expires_at = T0+10m)
-    Note over Ops: Customer clicks Place Order / Pay (Part 6 Payment Saga)
-    Ops->>Stripe: Authorize / Capture Payment Intent (Idempotency-Key)
-    Stripe-->>Ops: 200 OK (Payment Succeeded)
-    par Confirm Holds Before Deadline
-        Ops->>Prod: POST /reservations/G101/confirm
+    Note over Ops: Customer initiates payment (ACT-OPS-003, capture_method=manual)
+    Ops->>Stripe: Create/Confirm PaymentIntent (capture_method=manual, Idempotency-Key)
+    Stripe-->>Ops: requires_capture (Authorized)
+    par Confirm Holds Before 10m Deadline (P6-DEC-01, P6-DEC-04)
+        Ops->>Prod: POST /reservations/G101/confirm (operation_id)
         Prod-->>Ops: 200 OK (Stock Allocated)
     and Confirm Bay & Appointment Locally
-        Ops->>Store: POST /bays/reservations/B101/confirm
+        Ops->>Store: POST /bays/reservations/B101/confirm (operation_id)
         Store-->>Ops: 200 OK (Bay + Appointment CONFIRMED)
     end
-    Note over Ops: Order Status -> PAID<br/>Fenced Cart Cleanup + Outbox Event (ORDER_CONFIRMED)
-    Ops-->>Customer: 200 OK (Order + Appointment Confirmed)
+    Ops->>Stripe: POST /v1/payment_intents/{id}/capture (Idempotency-Key)
+    Stripe-->>Ops: 200 OK (succeeded / Captured)
+    Note over Ops: Issue immutable order_invoices, Order -> PAID<br/>Fenced Cart Cleanup + Outbox Event (OrderConfirmedEvent)
+    Ops-->>Customer: 200 OK / 202 Accepted + SSE (Order + Appointment Confirmed)
     Ops-)Notif: Publish Event: OrderConfirmedEvent
 ```
 
-#### Failure Compensations in WF-04:
-- **Case A: Inventory Hold Fails**: Checkout entry immediately returns `409 INSUFFICIENT_STOCK` with per-line diagnostics; no downstream holds attempted.
-- **Case B: Bay Hold Fails**: Saga invokes compensation: `DELETE /reservations/G101` on `automotive-product`. Stock hold released. Order marked `FAILED_BAY_UNAVAILABLE`.
-- **Case C: Payment Fails / Card Declined**: Saga invokes compensations:
-  1. `DELETE /bays/reservations/B101` on `store-management`.
-  2. `DELETE /reservations/G101` on `automotive-product`.
-  3. Order marked `PAYMENT_DECLINED`.
-- **Case D: Crash After Payment Capture**: On orchestrator restart, `CheckoutSagaRecoveryJob` detects `STEP_3_PAYMENT` completed. It idempotently re-executes confirmation calls forward using preserved reservation group IDs.
+#### Failure Compensations in WF-04 (`P6-DEC-02`, `P6-DEC-04`):
+- **Case A: Inventory Hold Fails**: Checkout entry immediately returns `409 INSUFFICIENT_STOCK` with per-line diagnostics; no downstream holds or payment attempted.
+- **Case B: Bay Hold Fails**: Saga compensates `DELETE /reservations/G101` on `automotive-product`, unlocks Redis cart, and sets `checkout_attempt = FAILED` (`failure_code = BAY_SLOT_UNAVAILABLE`).
+- **Case C: Payment Authorization Declined**: Saga sets `payment_records = AUTHORIZATION_DECLINED`, releases bay (`DELETE /bays/reservations/B101`) and stock (`DELETE /reservations/G101`), preserves cart, and sets `checkout_attempt = FAILED` (`failure_code = PAYMENT_DECLINED`).
+- **Case D: Timeout / Crash During Confirm or Capture**: `CheckoutSagaRecoveryJob` / `PaymentReconciliationWorker` reconciles `UNKNOWN` / `CAPTURE_UNCERTAIN` steps using original `operation_id` and `stripe_idempotency_key` before compensating or completing forward. If capture fails after stock+bay confirm, Saga compensates committed allocations/bookings.
 
 ---
 

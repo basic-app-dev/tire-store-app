@@ -332,7 +332,10 @@ All events publish to durable topic exchange **`tirestore.events`** with explici
 | :--- | :--- | :--- | :--- | :--- |
 | **`ProductPriceChangedEvent`** | `automotive-product` | `catalog.product.price` | `automotive-operations` (`q.ops.catalog-price`) | Base or store override price updated |
 | **`StockAllocationConfirmedEvent`** | `automotive-product` | `inventory.stock.allocated` | `automotive-operations` (`q.ops.stock-allocated`) | Checkout stock allocation confirmed |
-| **`OrderConfirmedEvent`** | `automotive-operations`| `order.commerce.confirmed` | `notification` (`q.notif.order-confirmed`), `automotive-operations` | Order obligations confirmed |
+| **`OrderConfirmedEvent`** | `automotive-operations`| `order.commerce.confirmed` | `notification` (`q.notif.order-confirmed`), `automotive-operations` | Order obligations confirmed & payment captured (`P6-DEC-01`) |
+| **`PaymentAuthorizedEvent`** | `automotive-operations` | `payment.intent.authorized` | `automotive-operations` (SSE) | Customer payment authorized (`requires_capture`) |
+| **`PaymentCapturedEvent`** | `automotive-operations` | `payment.intent.captured` | `notification` (`q.notif.payment-captured`), `automotive-operations` (SSE) | Payment captured and invoice issued |
+| **`RefundProcessedEvent`** | `automotive-operations` | `payment.refund.processed` | `notification` (`q.notif.refund-processed`), `automotive-operations` (SSE) | Refund reconciled with Stripe |
 | **`OrderCancelledEvent`** | `automotive-operations`| `order.commerce.cancelled` | `automotive-product` (`q.prd.order-cancelled`), `store-management` (`q.str.order-cancelled`), `notification` (`q.notif.order-cancelled`) | Customer cancel or saga compensation |
 | **`QuoteApprovedEvent`** | `automotive-operations`| `workshop.quote.approved` | `notification` (`q.notif.quote-approved`) | Customer authorized supplemental repairs |
 | **`WorkOrderCompletedEvent`** | `automotive-operations`| `workshop.order.completed` | `automotive-product` (`q.prd.wo-completed`), `notification` (`q.notif.wo-completed`) | Shop labor finished; parts consumed |

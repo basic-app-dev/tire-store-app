@@ -30,12 +30,15 @@ automotive-operations (Port 8091)
 1. `cart` (Redis String JSON at `cart:account:{user_id}`): `cart_id`, `user_id` (from JWT `sub`), `store_id` (mandatory single store per `P5-DEC-02`), `selected_vehicle` (required when >=1 `SERVICE` line present per `P5-DEC-03`), `version`, `updated_at`, `items[]` keyed by `(item_type, item_id)` (`7-day` TTL; no guest carts in V1).
 2. `order_record` (PostgreSQL `orders`): `id`, `order_number`, `customer_id`, `store_id`, `cart_id`, `cart_version`, `selected_vehicle_snapshot`, `status`, `subtotal_cents`, `tax_cents`, `total_amount_cents`, `currency` (`USD`), `created_at` (one single-store commercial order; physical vs service fulfillment separate internally per `P5-DEC-04`).
 3. `order_line_item` (PostgreSQL `order_items`): `id`, `order_id`, `store_id`, `item_type` (`PHYSICAL_PRODUCT` | `SERVICE`), `physical_product_id` (nullable XOR), `service_id` (nullable XOR), `sku_code`, `description`, `quantity`, `fulfilled_quantity`, `shipped_quantity`, `delivered_quantity`, `cancelled_quantity`, `unit_price_cents`, `booking_status` (`PARTIALLY_FULFILLED` never triggered solely by `SCHEDULE_LATER`).
-4. `checkout_attempt` (PostgreSQL): `id`, `cart_id`, `cart_version`, `customer_id`, `store_id`, `selected_vehicle_snapshot`, `idempotency_key`, `checkout_fencing_token`, `locked_keys` (`JSONB`), `reservation_group_id`, `bay_reservation_id`, `payment_intent_id`, `status` (`INITIATED`, `HOLDS_ACQUIRED`, `PAYMENT_PENDING`, `AUTHORIZED`, `SETTLED`, `COMPLETED`, `EXPIRED_UNAUTHORIZED`, `FAILED`, `CANCELLED`), `expires_at` (`+10m` shared across stock & bay holds), `cart_cleaned_at`, `created_at`.
-   - _One Active Unified Checkout Per Customer_:
+4. `checkout_attempt` (PostgreSQL): `id`, `cart_id`, `cart_version`, `customer_id`, `store_id`, `selected_vehicle_snapshot`, `idempotency_key`, `canonical_request_hash`, `immutable_checkout_snapshot`, `checkout_fencing_token`, `locked_keys` (`JSONB`), `reservation_group_id`, `bay_reservation_id`, `payment_intent_id`, `status` (`INITIATED`, `HOLDING_RESOURCES`, `RESOURCES_HELD`, `PAYMENT_PENDING`, `CONFIRMING_RESOURCES`, `CAPTURE_PENDING`, `COMPLETED`, `FAILED`, `CANCELLED`, `EXPIRED_UNAUTHORIZED`, `RECOVERY_REQUIRED`), `failure_code`, `expires_at` (`+10m` shared across stock & bay holds), `cart_cleaned_at`, `created_at`.
+   - _One Active Unified Checkout Per Customer (`CHK-04`)_:
      ```sql
      CREATE UNIQUE INDEX idx_uk_active_checkout_customer
      ON automotive_operations.checkout_attempt (customer_id)
-     WHERE status IN ('INITIATED', 'HOLDS_ACQUIRED', 'PAYMENT_PENDING', 'AUTHORIZED', 'SETTLED');
+     WHERE status IN (
+         'INITIATED', 'HOLDING_RESOURCES', 'RESOURCES_HELD',
+         'PAYMENT_PENDING', 'CONFIRMING_RESOURCES', 'CAPTURE_PENDING', 'RECOVERY_REQUIRED'
+     );
      ```
    - _Payment Provider Mapping_:
      ```sql
@@ -43,25 +46,41 @@ automotive-operations (Port 8091)
      ON automotive_operations.checkout_attempt (payment_intent_id)
      WHERE payment_intent_id IS NOT NULL;
      ```
-6. `checkout_saga_instance` (PostgreSQL): `id`, `order_id`, `checkout_attempt_id`, `current_step`, `status`, `idempotency_key`, `stock_reservation_id`, `bay_reservation_id`, `payment_intent_id`, `updated_at`.
-7. `work_order` (PostgreSQL): `id`, `ticket_number`, `order_id`, `appointment_id`, `store_id`, `vehicle_vin`, `status`, `assigned_technician_id`, `created_at`.
-8. `work_order_task` (PostgreSQL): `id`, `work_order_id`, `service_item_id`, `task_name`, `status`, `sequence`, `notes`.
-9. `supplemental_quote` (PostgreSQL): `id`, `work_order_id`, `revision_number`, `status`, `total_cents`, `approval_token`, `approved_at`, `approved_by`.
+5. `checkout_saga_instance` & `checkout_saga_step` (PostgreSQL): Durable Saga coordinator + per-participant step intents (`operation_id`, `request_hash`, `status`, `attempt_count`, `next_retry_at`, `compensation_status`).
+6. `payment_records`, `payment_operations`, `payment_webhook_events`, `order_invoices`, `payment_refunds` (PostgreSQL): Dedicated financial state machine, Stripe operation idempotency log, durable webhook inbox, immutable integer-cent commercial invoices, and guarded refund ledger.
+7. `work_order`, `work_order_task`, `supplemental_quote` (PostgreSQL): Workshop execution tickets, tasks, and versioned repair quotes.
 
-### 2.2 Order & Work Order State Machines
+### 2.2 Four Separate Authoritative State Machines (`P6-DEC-03`)
 
 ```text
-Order State Machine:
-  [DRAFT] --> [PENDING_PAYMENT] --> [PAID] --> [PROCESSING] --> [FULFILLED]
-                   |                  |
-                   +--> [CANCELLED]   +--> [REFUNDED]
+1. Checkout Attempt / Saga State Machine:
+   [INITIATED] --> [HOLDING_RESOURCES] --> [RESOURCES_HELD] --> [PAYMENT_PENDING]
+                                                                       |
+                                                                       v
+   [COMPLETED] <-- [CAPTURE_PENDING] <-- [CONFIRMING_RESOURCES] <------+
+        ^                 |                     |
+        |                 +--> [RECOVERY_REQUIRED] <---+ (timeouts / uncertain outcomes)
+   (async cleanup)  PAYMENT_PENDING / HOLDING_RESOURCES --> [FAILED] | [CANCELLED] | [EXPIRED_UNAUTHORIZED]
 
-Work Order State Machine:
-  [CREATED] --> [VEHICLE_CHECKED_IN] --> [IN_PROGRESS] --> [PENDING_QUOTE_APPROVAL]
-                                                |                     |
-                                                |                     +--> [QUOTE_APPROVED] --> [IN_PROGRESS]
-                                                +--> [COMPLETED]
-                                                +--> [CANCELLED]
+2. Payment Record State Machine:
+   [NOT_STARTED] --> [AUTHORIZATION_PENDING] --> [REQUIRES_ACTION (3DS)] --> [AUTHORIZED]
+                               |                                                  |
+                               +--> [AUTHORIZATION_DECLINED]                      v
+   [VOIDED] <-- [VOID_PENDING] <---(expired/failed confirm)--- [AUTHORIZED] --> [CAPTURE_PENDING] --> [CAPTURED]
+                                                                                       |                  |
+                                                                               [CAPTURE_UNCERTAIN]   [PARTIALLY_REFUNDED] / [REFUNDED]
+                                                                                       |
+                                                                               [MANUAL_RECONCILIATION_REQUIRED]
+
+3. Commercial Order State Machine (distinct from Saga failure codes and fulfillment counters):
+   [DRAFT] --> [PENDING_PAYMENT] --> [PAID] --> [PROCESSING] --> [PARTIALLY_FULFILLED] --> [FULFILLED]
+                    |                  |
+                    +--> [CANCELLED]   +--> [REFUNDED]
+
+4. Order-Line & Work Order State Machines (Fulfillment):
+   Physical Line: fulfilled_quantity + cancelled_quantity <= quantity; shipped != delivered.
+   Service Line:  booking_status IN ('NOT_APPLICABLE', 'ENTITLED_UNSCHEDULED', 'SCHEDULED', 'COMPLETED').
+   Work Order:    [CREATED] -> [VEHICLE_CHECKED_IN] -> [IN_PROGRESS] <-> [PENDING_QUOTE_APPROVAL]/[QUOTE_APPROVED] -> [COMPLETED] | [CANCELLED].
 ```
 
 ---
@@ -114,7 +133,7 @@ Work Order State Machine:
 #### ACT-OPS-019: Revalidate Cart & Targeted SSE Stream (`GET /events/stream` — `P4-DEC-07`, `P4-DEC-08`)
 
 - **REST Validation**: `POST /api/v1/automotive/operations/cart/validate` reads `cart:account:{user_id}`, batch-checks `automotive-product` (`/catalog/prices:batch` & `/inventory/balances:batch`), and returns advisory per-line status without mutating requested quantities.
-- **Targeted SSE Stream**: `GET /api/v1/automotive/operations/events/stream` (authenticated via JWT; max 5 concurrent streams/`user_id`, 15–30s heartbeat). Each `automotive-operations` pod maintains in-memory active-subscription inverted indexes scoped to the customer's selected `store_id`: `user_id` (`CART_UPDATED`), `(store_id, physical_product_id)` (`INVENTORY_AVAILABILITY_CHANGED`), `physical_product_id` (`PHYSICAL_PRODUCT_PRICE_CHANGED`), `(store_id, service_id)` (`STORE_SERVICE_PRICE_CHANGED`), and `(store_id, date_window, duration_minutes)` (`SERVICE_SLOT_AVAILABILITY_CHANGED`, `P5-DEC-09`). Pods receive `tirestore.events` via ephemeral per-pod exclusive RabbitMQ queues (no per-product queues/topics, no competing-consumer SSE miss) and `CART_UPDATED` via Redis Pub/Sub `sse:cart:user-updates`, coalescing high-frequency changes (250–500ms).
+- **Targeted SSE Stream**: `GET /api/v1/automotive/operations/events/stream` (authenticated via JWT; max 5 concurrent streams/`user_id`, 15–30s heartbeat). Each `automotive-operations` pod maintains in-memory active-subscription inverted indexes scoped to the customer's selected `store_id`: `user_id` (`CART_UPDATED`, `CHECKOUT_STATUS_CHANGED`, `PAYMENT_STATUS_CHANGED`, `ORDER_STATUS_CHANGED` — **never emitting Stripe `client_secret` or sensitive provider tokens**, with REST `GET /checkout/sessions/{attemptId}` as authoritative recovery), `(store_id, physical_product_id)` (`INVENTORY_AVAILABILITY_CHANGED`), `physical_product_id` (`PHYSICAL_PRODUCT_PRICE_CHANGED`), `(store_id, service_id)` (`STORE_SERVICE_PRICE_CHANGED`), and `(store_id, date_window, duration_minutes)` (`SERVICE_SLOT_AVAILABILITY_CHANGED`, `P5-DEC-09`). Pods receive `tirestore.events` via ephemeral per-pod exclusive RabbitMQ queues (no per-product queues/topics, no competing-consumer SSE miss) and `CART_UPDATED` via Redis Pub/Sub `sse:cart:user-updates`, coalescing high-frequency changes (250–500ms).
   - _Cross-Replica Subscription Consistency_: When `CART_UPDATED {user_id, version}` arrives on Pod B from a mutation on Pod A, Pod B checks its local `user_id -> Set<SseEmitter>` index: if `0` local emitters exist, it ignores the message; if `>= 1` local emitters exist and `version > applied_cart_version[user_id]`, Pod B reads the authoritative `cart:account:{user_id}` from Redis, diffs its item keys to refresh its local `(store_id, physical_product_id)` / `physical_product_id` / `(store_id, service_id)` inverted indexes, updates `applied_cart_version[user_id]`, and emits `CART_UPDATED`. Out-of-order Pub/Sub messages (`version <= applied_cart_version`) are ignored. Missed Redis Pub/Sub messages are recovered on SSE reconnect (`Last-Event-ID`, rebuilding local inverted indexes from Redis) and client focus (`GET /cart` + `POST /cart/validate`); disconnect/timeout/JWT expiry removes all emitter entries from all four local indexes.
 
 #### ACT-OPS-002: Create / Enter Single-Store Unified Checkout (`P5-DEC-02`, `P5-DEC-03`, `P5-DEC-07`, `P5-DEC-08`)
@@ -136,7 +155,7 @@ Work Order State Machine:
     }
   }
   ```
-- **Response**: `201 Created` (or `200 OK` on refresh/replay of active attempt; never exposes `bay_number`)
+- **Response**: `201 Created` (or `200 OK` on refresh/replay of active attempt; `202 Accepted` with `status_url` when async Saga confirmation is in progress; never exposes `bay_number`)
   ```json
   {
     "order_id": "ord-20261127-0091",
@@ -145,7 +164,8 @@ Work Order State Machine:
     "reservation_group_id": "grp-9988-7766-5544-33221100aabb",
     "appointment_id": "apt-1122-3344",
     "bay_reservation_id": "bayres-5566-7788",
-    "status": "HOLDS_ACQUIRED",
+    "status": "RESOURCES_HELD",
+    "status_url": "/api/v1/automotive/operations/checkout/sessions/att-8877-6655",
     "expires_at": "2026-11-27T21:00:00Z"
   }
   ```
@@ -183,33 +203,25 @@ Work Order State Machine:
 21. **Concurrent Appointment Cancel & Reschedule**: `POST /appointments/{id}/cancel` and `/reschedule` execute in single local ACID transactions inside `store-management` using optimistic `version` checks and non-destructive status transitions (`CANCELLED` / `RESCHEDULED`).
 22. **Redis Lock Eviction, SSE Reconnect & Stale Callback Recovery**: Redis evicts `cart:checkout-lock:{user_id}` while `checkout_attempt` is `AUTHORIZED`; `ACT-OPS-017` falls back to PostgreSQL `idx_uk_active_checkout_customer`, rehydrates the lock, and rejects locked-line edits (`409`); SSE reconnects with `Last-Event-ID` + `GET /cart` + `POST /cart/validate`; stale callback with old `fencing_token` is ignored as a no-op.
 
-#### ACT-OPS-003: Complete Payment & Capture (Stripe Webhook / Callback)
+#### ACT-OPS-003: Authorize Payment & Execute Checkout Confirmation (`P6-DEC-01`, `P6-DEC-02`, `P6-DEC-08`)
 
-- **Business Purpose**: Ingests Stripe payment confirmation, transitions order to `PAID`, confirms stock and bay holds, and creates work order.
-- **HTTP Method & Path**: `POST /api/v1/automotive/operations/checkout/webhook` (Visibility: INTERNAL / STRIPE)
-- **Algorithm**:
-  1. Verify Stripe webhook signature with signing secret.
-  2. Retrieve `checkout_saga_instance` by `idempotency_key`.
-  3. Atomically transition `order_record.status = 'PAID'.
-  4. Parallel RPCs: confirm stock (`POST /reservations/{id}/confirm`) and confirm bay (`POST /bays/reservations/{id}/confirm`).
-  5. If appointment requested, call `POST /api/v1/appointments` to create confirmed booking.
-  6. Insert `work_order` and tasks into PostgreSQL.
-  7. Insert `ORDER_CONFIRMED` event into transactional outbox.
-- **SLO Target**: p95 < 180 ms.
+> **Webhook Route Consolidation (`CHK-18`, `P6-DEC-07`)**: The duplicate `/checkout/webhook` route is **retired**. Stripe webhook ingestion is consolidated exclusively into **`ACT-OPS-008` (`POST /api/v1/automotive/operations/payments/webhook`)**.
+
+- **Business Purpose**: Initiates manual-capture Stripe `PaymentIntent` (`capture_method=manual`, V1 card / Apple Pay / Google Pay only) for `RESOURCES_HELD` checkout attempts, returns `202 Accepted` (or `requires_action` client-secret handoff for 3DS) while async confirmation runs, and executes **Authorize $\to$ Confirm Stock & Bay before `expires_at` $\to$ Capture Payment $\to$ Issue Invoice & Mark Order `PAID`**.
+- **HTTP Method & Path**: `POST /api/v1/automotive/operations/checkout/sessions/{attemptId}/authorize` (Visibility: CUSTOMER, `Idempotency-Key` required)
+- **Status Retrieval**: `GET /api/v1/automotive/operations/checkout/sessions/{attemptId}` returns authoritative `checkout_attempt.status`, `payment_records.status`, `orders.status`, and `expires_at` (for reconnect/refresh recovery).
+- **SLO Target**: p95 < 180 ms (initial authorization handoff; async confirmation via `202 Accepted` + SSE + REST polling).
 
 #### ACT-OPS-005: Compensate / Cancel Checkout Session
 
-- **Business Purpose**: Compensates downstream holds when checkout is abandoned or card declined.
-- **HTTP Method & Path**: `POST /api/v1/automotive/operations/checkout/{id}/cancel` (Visibility: CUSTOMER / SAGA)
-- **Algorithm**: Calls `DELETE /reservations/{id}` on product and `DELETE /bays/reservations/{id}` on store; marks saga `COMPENSATED`.
+- **Business Purpose**: Compensates downstream holds (`DELETE /inventory/reservations/{groupId}`, `DELETE /bays/reservations/{bayResId}`), voids uncaptured `PaymentIntent` (`POST /v1/payment_intents/{id}/cancel`), marks `checkout_attempt = CANCELLED`, and unlocks Redis cart lines without deleting items.
+- **HTTP Method & Path**: `POST /api/v1/automotive/operations/checkout/sessions/{attemptId}/cancel` (Visibility: CUSTOMER / SAGA)
 - **SLO Target**: p95 < 90 ms.
 
-#### ACT-OPS-006: Reconcile Stale Checkout Sagas
+#### ACT-OPS-006: Reconcile Stale Checkout Sagas & Uncertain Payments
 
-- **Business Purpose**: Background daemon identifying stuck saga instances (> 5m) and completing or compensating them.
-- **Trigger**: `@Scheduled(fixedDelay = 60000)` (`CheckoutSagaRecoveryJob`).
-- **Endpoint**: `NO HTTP ENDPOINT` (Internal Background Daemon).
-- **Concurrency**: `SELECT FOR UPDATE SKIP LOCKED` on `checkout_saga_instance`.
+- **Business Purpose**: Background daemons (`CheckoutSagaRecoveryJob` every 60s on `checkout_saga_instance` / `checkout_saga_step`; `PaymentReconciliationWorker` with bounded exponential backoff 1m, 5m, 15m on `payment_operations` / `payment_records`) that reconcile `UNKNOWN`, `CAPTURE_UNCERTAIN`, `REFUND_UNCERTAIN`, and `RECOVERY_REQUIRED` outcomes using original `operation_id` and `stripe_idempotency_key` before compensating or escalating to `MANUAL_RECONCILIATION_REQUIRED`.
+- **Endpoint**: `NO HTTP ENDPOINT` (Internal Background Daemons, `SELECT FOR UPDATE SKIP LOCKED`).
 
 ---
 
@@ -218,22 +230,29 @@ Work Order State Machine:
 #### ACT-OPS-001: Create Draft Order & Calculate Total
 
 - **HTTP Route**: `POST /api/v1/automotive/operations/orders/draft` (Visibility: CUSTOMER)
-- **Summary**: Creates draft order; calculates taxes and line totals; snapshots MSRP prices. | SLO: < 60 ms.
+- **Summary**: Creates draft order; calculates integer-cent `total_amount_cents = subtotal_cents - discount_cents + tax_cents + fee_cents` and immutable line snapshots. | SLO: < 60 ms.
 
-#### ACT-OPS-004: Get Order Commercial Details
+#### ACT-OPS-004: Get Order Commercial Details & Invoice
 
 - **HTTP Route**: `GET /api/v1/automotive/operations/orders/{id}` (Visibility: CUSTOMER / STAFF)
-- **Summary**: Returns order line items, payment status, fulfillment type, and tracking. | SLO: < 30 ms.
+- **Summary**: Returns order line items, `payment_records.status`, `order_invoices` snapshot, fulfillment counters, and appointment reference. | SLO: < 30 ms.
 
-#### ACT-OPS-007: Cancel Order & Process Refund
+#### ACT-OPS-007: Cancel Order & Process Guarded Refund (`P6-DEC-06`, `CHK-07`)
 
-- **HTTP Route**: `POST /api/v1/automotive/operations/orders/{id}/cancel` (Visibility: CUSTOMER / STAFF)
-- **Summary**: Issues Stripe refund; dispatches cancellation events; releases allocations. | SLO: < 150 ms.
+- **HTTP Route**: `POST /api/v1/automotive/operations/orders/{id}/cancel` (Visibility: CUSTOMER / STAFF, `Idempotency-Key` required)
+- **Serialized Refund-Claim Protocol**:
+  1. **TX1 (Atomic Balance Claim)**: Lock `payment_records WHERE order_id = :order_id FOR UPDATE`, replay if `idempotency_key` already exists, verify `requested_amount_cents <= captured_amount_cents - refunded_amount_cents - pending_refund_cents` (else `409 REFUND_EXCEEDS_CAPTURED_BALANCE`), increment `pending_refund_cents += approved_amount_cents`, insert `payment_refunds` (`PENDING`), and `COMMIT`.
+  2. **Provider Call (Outside TX1)**: Call Stripe `POST /v1/refunds` with `Idempotency-Key: :idempotency_key`, valid `stripe_reason` (`requested_by_customer`, `duplicate`, `fraudulent`, or `NULL`), and `metadata[internal_reason_code]`.
+  3. **TX2 (Outcome / Uncertainty)**: On success, move `pending_refund_cents` $\to$ `refunded_amount_cents` (`SUCCEEDED`); on definitive rejection, release `pending_refund_cents` (`FAILED`); on timeout/5xx, set `REFUND_UNCERTAIN` keeping `pending_refund_cents` reserved until `PaymentReconciliationWorker` resolves via `stripe_idempotency_key`. | SLO: < 150 ms.
 
-#### ACT-OPS-008: Ingest Payment Gateway Webhook
+#### ACT-OPS-008: Single Authoritative Stripe Webhook Endpoint (`P6-DEC-07`, `CHK-18`)
 
 - **HTTP Route**: `POST /api/v1/automotive/operations/payments/webhook` (Visibility: INTERNAL / STRIPE)
-- **Summary**: Captures generic charge events, disputes, and refund acknowledgments. | SLO: < 80 ms.
+- **Crash-Safe Two-Stage + Fenced Pipeline**:
+  1. **Pre-TX Signature Check**: Read raw HTTP request body bytes and verify `Stripe-Signature` HMAC using the webhook signing secret (reject invalid signatures with `400`/`401` before any DB write).
+  2. **TX1 (Durable Receipt & Dedupe)**: `INSERT INTO automotive_operations.payment_webhook_events (stripe_event_id, event_type, stripe_payment_intent_id, payload, processing_status) VALUES (..., 'RECEIVED') ON CONFLICT (stripe_event_id) DO NOTHING`. If already `PROCESSED` or `IGNORED_DUPLICATE`, return `200 OK` immediately. (If TX1 fails to persist, return `500` so Stripe retries.)
+  3. **TX2 (Fenced Worker Claim & Monotonic Business Transition)**: Atomically claim `WHERE stripe_event_id = :id AND (processing_status IN ('RECEIVED', 'FAILED') OR (processing_status = 'PROCESSING' AND lease_expires_at < clock_timestamp()))` setting `processing_status = 'PROCESSING'`, `lease_owner = :worker_id`, `lease_expires_at = clock_timestamp() + INTERVAL '60s'`. Lock `checkout_attempt` $\to$ `orders` $\to$ `payment_records` (`FOR UPDATE`), apply monotonic state transition (ignoring out-of-order stale events as `IGNORED_DUPLICATE`), and update `processing_status = 'PROCESSED'`, `processed_at = clock_timestamp()`, `lease_owner = NULL` in the same TX; return `200 OK`.
+  4. **Crash Recovery**: If a pod crashes after TX1 or mid-TX2 (rolling back TX2), `PaymentReconciliationWorker` sweeps `WHERE processing_status IN ('RECEIVED', 'FAILED') OR (processing_status = 'PROCESSING' AND lease_expires_at < clock_timestamp())` with bounded retries. | SLO: < 80 ms.
 
 #### ACT-OPS-009: Query Customer Order History
 
@@ -314,39 +333,34 @@ Work Order State Machine:
 
 ---
 
-### 3.4 Payment Lifecycle, Authorization Expiration & Webhook Reconciliation
+### 3.4 Payment Lifecycle, Stripe Capabilities, Recovery Scenarios & Transaction Boundaries (`P6-DEC-01`–`P6-DEC-08`)
 
-To ensure financial correctness across asynchronous payment providers (e.g., Stripe, Apple Pay, Google Pay) and prevent stranded reservations:
-
-```mermaid
-stateDiagram-v2
-    [*] --> INITIATED : Customer submits checkout (ACT-OPS-002)
-    INITIATED --> PAYMENT_PENDING : Holds acquired; PaymentIntent created
-    PAYMENT_PENDING --> AUTHORIZED : Webhook / Callback received (ACT-OPS-003)
-    PAYMENT_PENDING --> EXPIRED_UNAUTHORIZED : 10m checkout-entry stock hold elapsed (Part 6 aligns payment/bay deadline)
-    AUTHORIZED --> SETTLED : Check-in / Physical handover captures payment
-    AUTHORIZED --> REFUNDED : Customer cancels order before fulfillment (ACT-OPS-007)
-    PAYMENT_PENDING --> FAILED : Card declined / 3DS authentication failure
-    EXPIRED_UNAUTHORIZED --> [*] : Holds compensated to ATP
-    REFUNDED --> [*] : Compensating refund emitted
-```
-
-1. **Application Hold Leases vs. Stripe Authorization Behavior**:
-   - _Provider vs. Application Semantics_: In Stripe, a `PaymentIntent` in `requires_payment_method` or `requires_action` (3DS) does NOT automatically expire after 15 minutes (Stripe defaults to hours/days, or 7 days for authorized uncaptured funds). Therefore, the application's 15-minute checkout lease is an **application-level hold deadline**, NOT a guaranteed provider-side auto-cancellation.
-   - _Explicit Cancellation Fencing_: If authorization is not completed within the 15-minute application lease, `CheckoutSagaRecoveryJob` actively calls Stripe's API:
-     `POST https://api.stripe.com/v1/payment_intents/{id}/cancel` with cancellation reason `abandoned`.
-   - _Late Webhook Fencing & Provider State Semantics (Void vs. Refund)_:
-     - In payment providers like Stripe, a charge cannot be refunded unless it was first captured. An authorization is merely a temporary hold on the cardholder's credit limit.
-     - If a customer completes 3DS authorization at minute 16 while the application hold lease has already expired (`checkout_attempt` status is `EXPIRED_UNAUTHORIZED`), the application state machine rejects the late authorization.
-     - _Voiding Uncaptured Holds_: The webhook handler (`ACT-OPS-008`) checks the Stripe `PaymentIntent` status. If the status is `requires_capture`, it calls `POST /v1/payment_intents/{id}/cancel` to immediately **void and release the authorization hold**. It does NOT attempt a `/v1/refunds` API call, which would fail with a 400 error against an uncaptured intent.
-     - _Settled Charge Handling_: If the payment provider auto-captured or settlement occurred, the handler calls `/v1/refunds` with reason `fraudulent_or_expired_hold`, ensuring full reconciliation without inventory leakage.
-2. **Idempotent Webhook & Polling Dual-Reconciliation**:
-   - `ACT-OPS-008` processes incoming Stripe webhooks (`payment_intent.succeeded`, `payment_intent.payment_failed`).
-   - Every webhook event ID is recorded in `payment_webhook_log (event_id, processed_at)` with a unique constraint. Duplicate webhook deliveries return HTTP 200 OK without re-executing order confirmation.
-   - If webhooks are dropped or delayed by carrier outages, `CheckoutSagaRecoveryJob` acts as a safety net: it polls payment intents stuck in `PAYMENT_PENDING` older than 5 minutes, querying Stripe's REST API using the stored `payment_intent_id` and idempotency key.
-3. **Unknown Capture / Refund Outcomes & Reconciliation Queue**:
-   - When issuing a capture or refund (`ACT-OPS-007`), network timeouts or 5xx gateway errors transition the payment record to `CAPTURE_UNCERTAIN` or `REFUND_UNCERTAIN`.
-   - `PaymentReconciliationWorker` polls uncertain payment transactions with exponential backoff (1m, 5m, 15m) querying Stripe until definitive resolution (`SETTLED` or `REFUNDED`), ensuring no customer is double-charged or denied refund.
+1. **Stripe Manual-Capture Constraints & V1 Payment-Method Policy (`P6-DEC-01`)**:
+   - Online checkout uses Stripe `PaymentIntent` with `capture_method=manual` (`requires_payment_method` $\to$ `requires_action` [3DS] $\to$ `requires_capture` $\to$ `succeeded` | `canceled`).
+   - **V1 Payment-Method Restriction**: Because `P6-DEC-01` requires separate authorization and capture, V1 online checkout is restricted to **cards and Apple Pay / Google Pay card wallets** supporting `capture_method=manual`. Single-message/instant-debit methods that do not support separate authorize-then-capture are excluded in V1.
+   - **Provider Windows vs. 10-Minute Checkout Deadline (`P6-DEC-04`, `INV-11`)**: Card-network authorization holds typically remain valid for ~7 days (Visa 5–7 days), and Stripe retains `Idempotency-Key` results for at least **24 hours**. Neither is an application hold timer: `checkout_attempt.expires_at` (`T0 + 10m`) is the single authoritative deadline shared with `automotive-product` and `store-management` and is **never extended** on refresh, retry, 3DS redirect, or delayed webhook.
+   - **Late 3DS / Post-Expiry Authorization**: If customer 3DS completes after `expires_at` (e.g., 10:11:00 vs. 10:10:00), expired stock/bay holds are **never** confirmed or silently reused. `ACT-OPS-008` / `CheckoutSagaRecoveryJob` voids an uncaptured `requires_capture` intent via `POST /v1/payment_intents/{id}/cancel` (never `/v1/refunds` on uncaptured intents), or issues `/v1/refunds` (with `stripe_reason = 'requested_by_customer'` or `NULL` and `internal_reason_code = 'EXPIRED_HOLD_POST_CAPTURE'`) if auto-captured, and offers a fresh checkout attempt.
+2. **Checkout Recovery & Concurrency Scenarios (A–N)**:
+   - **A (Insufficient stock)**: All reservation lines roll back; no bay hold or payment authorization begins; structured `409 INSUFFICIENT_STOCK` returned.
+   - **B (Bay reservation fails)**: `DELETE /inventory/reservations/{groupId}` releases stock idempotently; cart preserved; updated slots returned; no payment authorization.
+   - **C (Authorization declined)**: `payment_records = AUTHORIZATION_DECLINED`; stock and bay holds released; cart preserved; safe decline response returned.
+   - **D (Auth succeeds, bay confirm times out)**: Persist `UNKNOWN` / `RECOVERY_REQUIRED` on `checkout_saga_step`; reconcile with `store-management` using original `operation_id` (never assume timeout = failure); do not capture until resource confirmation is known.
+   - **E (10m deadline passes during 3DS)**: Expired holds cannot confirm; reconcile Stripe intent status; void (`requires_capture`) or refund (if captured); offer new checkout attempt.
+   - **F (Capture succeeds, response lost)**: `PaymentReconciliationWorker` reconciles with Stripe using `stripe_payment_intent_id` / `stripe_idempotency_key`; never creates a second capture; resumes order completion.
+   - **G (Capture fails after stock+bay confirm)**: Persist failure, reconcile provider outcome, compensate/cancel committed stock allocation (`POST /inventory/reservations/{groupId}/cancel`) and appointment (`POST /appointments/{id}/cancel`) so failed purchases do not strand inventory/bays.
+   - **H (Duplicate webhook)**: `payment_webhook_events(stripe_event_id PK)` deduplicates durably; returns `200 OK` without duplicate transitions.
+   - **I (Two devices submit concurrently)**: `idx_uk_active_checkout_customer` enforces one active checkout per `customer_id`; second device receives existing attempt or `409 ACTIVE_CHECKOUT_EXISTS` without duplicating resources.
+   - **J (Partial fulfillment + later cancellation)**: Delivered/consumed quantities preserved; only remaining allocated units released; `payment_refunds` capped at `captured_amount_cents - prior_pending_or_succeeded_refunds`.
+   - **K (`SCHEDULE_LATER` service)**: Material-free service completes payment with `booking_status = 'ENTITLED_UNSCHEDULED'`, zero bay hold, and never triggers `PARTIALLY_FULFILLED`.
+   - **L (Crash after participant succeeds)**: `CheckoutSagaRecoveryJob` reads `checkout_saga_step`, reuses original `operation_id`, reconciles participant outcome, and resumes forward or compensates.
+   - **M (Crash between Redis cleanup and PG ack)**: `CHECKOUT_COMPLETE_CLEANUP` uses PG `locked_keys` + `checkout_fencing_token` + `cart:checkout-done:{attemptId}` to remove only purchased lines without losing newer edits.
+   - **N (Unsupported manual-capture method)**: Rejected at checkout/payment-method selection per V1 card/wallet constraint (`P6-DEC-01`).
+   - **O (Pre-invoice compensation refund after failed checkout & captured payment)**: Customer completes 3DS after the 10-minute `expires_at` (or an exceptional capture occurs before resource confirmation completes and resources cannot be secured), so **no `order_invoices` row is issued**. Saga persists a `PRE_INVOICE_COMPENSATION` step in `checkout_saga_step` and executes TX1 locking `payment_records FOR UPDATE`, reserving `pending_refund_cents`, and inserting `payment_refunds` with `invoice_id = NULL`, `refund_scope = 'PRE_INVOICE_COMPENSATION'`, `saga_step_id`, `internal_reason_code = 'EXPIRED_HOLD_POST_CAPTURE'`, and `audit_notes`. After `POST /v1/refunds` succeeds, TX2 moves `pending_refund_cents` $\to$ `refunded_amount_cents`, marks `payment_records = 'REFUNDED'`, transitions `orders = 'CANCELLED'` / `checkout_attempt = 'EXPIRED_UNAUTHORIZED'` (or `'FAILED'`), unlocks Redis cart lines, and emits `RefundProcessedEvent` via `outbox_event` while keeping `order_invoices` unissued (immutable issued invoices elsewhere are never altered).
+3. **Local ACID Transaction Boundaries (No Distributed 2PC)**:
+   - `automotive-operations`: Local TXs for `checkout_attempt` + `orders` + `checkout_saga_instance`, pre-call `checkout_saga_step` / `payment_operations` intent persistence, `payment_webhook_events` ingestion + state update, `order_invoices`, and `payment_refunds`.
+   - `automotive-product`: Local TXs for atomic stock-group hold, allocation confirmation, release/compensation, and store-supplied service materials.
+   - `store-management`: Local TXs for atomic bay + appointment hold, GiST exclusion, confirmation, cancellation, and expiration.
+   - **Crash Gaps Closed By**: Pre-call `operation_id` persistence + `CheckoutSagaRecoveryJob` + `PaymentReconciliationWorker` + Stripe `Idempotency-Key` (>=24h).
 
 ## 4. Background Operations & Daemons
 
