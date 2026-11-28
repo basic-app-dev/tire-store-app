@@ -200,26 +200,71 @@ CREATE TABLE automotive_operations.order_items (
 
 CREATE INDEX idx_order_items_order ON automotive_operations.order_items (order_id);
 
--- Created AFTER order_items so FK resolves cleanly (CHK-01)
+-- Created AFTER order_items so FK resolves cleanly (CHK-01); 1 row per purchased service unit (P7-DEC-01, APT-08)
 CREATE TABLE automotive_operations.service_entitlements (
-    redemption_token VARCHAR(128) PRIMARY KEY,
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    order_id UUID NOT NULL REFERENCES automotive_operations.orders(id) ON DELETE RESTRICT,
     order_item_id UUID NOT NULL REFERENCES automotive_operations.order_items(id) ON DELETE RESTRICT,
+    unit_sequence INTEGER NOT NULL CHECK (unit_sequence >= 1),
     customer_id UUID NOT NULL,
-    service_item_id UUID NOT NULL,
-    status VARCHAR(32) NOT NULL DEFAULT 'ISSUED',
-    locked_by_attempt_id UUID NULL,
-    fencing_generation BIGINT NOT NULL DEFAULT 1,
+    store_id UUID NOT NULL, -- Non-transferable between stores, vehicles, or accounts in V1 (P7-DEC-02)
+    service_id UUID NOT NULL,
+    service_code VARCHAR(64) NOT NULL,
+    selected_vehicle_snapshot JSONB NOT NULL CHECK (jsonb_typeof(selected_vehicle_snapshot) = 'object'),
+    redemption_token_hash CHAR(64) NULL UNIQUE, -- Hashed if support/lookup token used; never bearer-only without JWT ownership (APT-09)
+    status VARCHAR(32) NOT NULL DEFAULT 'PENDING_PAYMENT',
+    active_attempt_id UUID NULL,
+    fencing_generation BIGINT NOT NULL DEFAULT 1, -- Monotonically allocated by automotive-operations only (APT-01)
     lease_expires_at TIMESTAMPTZ NULL,
-    expires_at TIMESTAMPTZ NOT NULL,
-    redeemed_appointment_id UUID NULL,
+    current_appointment_id UUID NULL,
+    scheduled_operation_id UUID NULL,
+    work_order_task_id UUID NULL,
+    expires_at TIMESTAMPTZ NULL, -- NULL in V1: no automatic expiration of paid unused entitlements (P7-DEC-02)
+    issued_at TIMESTAMPTZ NULL,
     redeemed_at TIMESTAMPTZ NULL,
+    cancelled_at TIMESTAMPTZ NULL,
+    cancellation_refund_id UUID NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     version INTEGER NOT NULL DEFAULT 1,
-    CONSTRAINT chk_entitlement_status CHECK (status IN ('ISSUED', 'REDEMPTION_PENDING', 'REDEEMED', 'EXPIRED', 'REFUNDED'))
+    CONSTRAINT uq_entitlement_order_item_unit UNIQUE (order_item_id, unit_sequence),
+    CONSTRAINT chk_entitlement_status CHECK (status IN (
+        'PENDING_PAYMENT', 'AVAILABLE', 'SCHEDULING', 'SCHEDULED',
+        'IN_PROGRESS', 'REDEEMED', 'CANCELLED', 'RECOVERY_REQUIRED'
+    )),
+    CONSTRAINT chk_entitlement_redeemed_once CHECK (
+        status <> 'REDEEMED' OR (redeemed_at IS NOT NULL AND work_order_task_id IS NOT NULL)
+    )
 );
 
 CREATE INDEX idx_entitlement_customer ON automotive_operations.service_entitlements (customer_id, status);
+CREATE INDEX idx_entitlement_appt ON automotive_operations.service_entitlements (current_appointment_id) WHERE current_appointment_id IS NOT NULL;
+
+-- Durable scheduling attempts owned by automotive-operations (P7-DEC-02, P7-DEC-07, APT-02)
+CREATE TABLE automotive_operations.entitlement_scheduling_attempts (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    customer_id UUID NOT NULL,
+    store_id UUID NOT NULL,
+    idempotency_key UUID NOT NULL,
+    canonical_request_hash CHAR(64) NOT NULL,
+    operation_id UUID NOT NULL UNIQUE,
+    entitlement_ids JSONB NOT NULL CHECK (jsonb_typeof(entitlement_ids) = 'array'),
+    fencing_generation BIGINT NOT NULL,
+    lease_expires_at TIMESTAMPTZ NOT NULL,
+    appointment_id UUID NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'INITIATED',
+    last_error TEXT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_sched_attempt_idemp UNIQUE (customer_id, idempotency_key),
+    CONSTRAINT chk_sched_attempt_status CHECK (status IN (
+        'INITIATED', 'CLAIMED', 'BOOKING_PENDING', 'BOOKED',
+        'FAILED', 'RECOVERY_REQUIRED', 'CANCELLED'
+    ))
+);
+
+CREATE INDEX idx_sched_attempt_recovery ON automotive_operations.entitlement_scheduling_attempts (status, lease_expires_at)
+WHERE status IN ('CLAIMED', 'BOOKING_PENDING', 'RECOVERY_REQUIRED');
 ```
 
 ### 2.3 Tables: `checkout_saga_instance` & `checkout_saga_step` (`P6-DEC-02`, `CHK-03`, `CHK-06`, `CHK-12`, `CHK-13`)
@@ -599,6 +644,52 @@ CREATE UNIQUE INDEX idx_work_order_quote_rev ON automotive_operations.supplement
      COMMIT;
      ```
    - **Ack & Crash Recovery**: Return `200 OK` only after TX1/TX2 commits. Crashes after TX1 or mid-TX2 leave the event `RECEIVED` or expired `PROCESSING` for `PaymentReconciliationWorker`.
+6. **Paid-Service Entitlement Issuance, Fenced Claiming, Reconciliation & At-Most-Once Redemption (`P7-DEC-01`, `P7-DEC-02`, `P7-DEC-07`)**:
+   - **Issuing 1 Row Per Purchased Unit (ONLY After Confirmed Payment Capture — `P6-DEC-01`, `P7-DEC-01`)**:
+     - Failed payment capture **never** creates a usable `AVAILABLE` or `SCHEDULED` entitlement (any pre-capture `PENDING_PAYMENT` placeholder transitions to `CANCELLED`). When `payment_records.status` transitions to `CAPTURED`, `automotive-operations` inserts 1 row per unit (`1..quantity`): for checkout-booked services (`SCHEDULE_NOW`), it **explicitly sets `status = 'SCHEDULED'`, `current_appointment_id = :confirmed_appointment_id`, `scheduled_operation_id = :checkout_attempt_id`** and emits `CheckoutEntitlementsLinkedEvent` (`appointment_id`, `order_item_id`, `entitlement_ids[]`) so `store-management` idempotently binds `appointment_services.entitlement_id` (`WHERE entitlement_id IS NULL`) even if an initial synchronous ack is lost.
+     ```sql
+     INSERT INTO automotive_operations.service_entitlements (
+         order_id, order_item_id, unit_sequence, customer_id, store_id,
+         service_id, service_code, selected_vehicle_snapshot,
+         status, current_appointment_id, scheduled_operation_id, issued_at, expires_at
+     )
+     SELECT :order_id, :order_item_id, gs.seq, :customer_id, :store_id,
+            :service_id, :service_code, :vehicle_snapshot,
+            CASE WHEN :is_scheduled_at_checkout THEN 'SCHEDULED' ELSE 'AVAILABLE' END,
+            CASE WHEN :is_scheduled_at_checkout THEN :confirmed_appointment_id ELSE NULL END,
+            CASE WHEN :is_scheduled_at_checkout THEN :checkout_attempt_id ELSE NULL END,
+            clock_timestamp(), NULL -- No automatic expiry in V1
+     FROM generate_series(1, :quantity) AS gs(seq)
+     ON CONFLICT (order_item_id, unit_sequence) DO NOTHING;
+     ```
+   - **Claiming an Entitlement for Schedule Later (`SCHEDULING` + Monotonic `fencing_generation`)**:
+     ```sql
+     UPDATE automotive_operations.service_entitlements
+     SET status = 'SCHEDULING',
+         active_attempt_id = :attempt_id,
+         fencing_generation = fencing_generation + 1,
+         lease_expires_at = clock_timestamp() + INTERVAL '5 minutes',
+         version = version + 1,
+         updated_at = clock_timestamp()
+     WHERE id = :entitlement_id
+       AND customer_id = :customer_id
+       AND store_id = :store_id
+       AND (status = 'AVAILABLE' OR (status = 'SCHEDULING' AND lease_expires_at < clock_timestamp()))
+     RETURNING fencing_generation;
+     ```
+   - **Reconciling Uncertain Scheduling & Expired Leases**: If the call to `store-management` times out or lease expires, `EntitlementSchedulingReconciliationJob` **first queries `store-management` by `operation_id`** (`GET /api/v1/appointments/by-operation/{operationId}`): if `BOOKED`, transitions `service_entitlements` to `SCHEDULED`; if definitely not created, releases `SCHEDULING -> AVAILABLE` (never blindingly unlocking an already-booked appointment).
+   - **At-Most-Once Terminal Redemption (After Part 8 Task Completion)**:
+     ```sql
+     UPDATE automotive_operations.service_entitlements
+     SET status = 'REDEEMED',
+         work_order_task_id = :task_id,
+         redeemed_at = clock_timestamp(),
+         version = version + 1,
+         updated_at = clock_timestamp()
+     WHERE id = :entitlement_id
+       AND status IN ('SCHEDULED', 'IN_PROGRESS')
+       AND redeemed_at IS NULL; -- affected_rows = 1; duplicate completion events update 0 rows
+     ```
 
 ---
 

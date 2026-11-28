@@ -105,8 +105,8 @@ All errors return `application/problem+json` containing `type`, `title`, `status
 | **`automotive-operations`** | `AbandonedCartEvaluator` | Cron hourly at :15 | Redis scan with cursor | Flags inactive carts $\ge 24\text{h}$ |
 | **`store-management`** | `BayReservationJanitorJob`| Fixed delay 60s | PostgreSQL `SKIP LOCKED` + in-TX retirement | Expires 10m holds (`EXPIRED`) non-destructively (`P5-DEC-08`) |
 | **`store-management`** | `StoreHoursSyncJob` | Cron daily at 01:00 AM | Batch update projections | Freshness within 24h |
-| **`store-management`** *(formerly `appointment`)* | `AppointmentReminderJob` | Cron every 15m | Reads appointments next 24h | Dispatches alerts 24h & 2h prior |
-| **`store-management`** *(formerly `appointment`)* | `EntitlementExpiryJanitor`| Cron weekly Sunday 03:00 AM| Updates expired SCHEDULE_LATER | Transitions tokens > 365 days |
+| **`store-management`** *(formerly `appointment`)* | `AppointmentReminderJob` | Cron every 15m | Reads `BOOKED` appointments next 24h + `appointment_reminders_sent` | Dispatches deduplicated alerts 24h & 2h prior (`APT-13`) |
+| **`automotive-operations`** | `EntitlementSchedulingReconciliationJob`| Fixed delay 60s | PostgreSQL `SKIP LOCKED` on `entitlement_scheduling_attempts` | Reconciles expired `SCHEDULING` leases (`P7-DEC-02`); `EntitlementExpiryJanitor` retired in V1 (no auto-expiry) |
 | **`vehicle-product`** | `VinHoldJanitorJob` | Fixed delay 300s | Releases expired 72h holds | Frees vehicle for public sale |
 | **`vehicle-sales`** | `SalesDealJanitorJob` | Cron daily at 04:00 AM | Archives abandoned inquiries | Cleans stale draft deals > 30d |
 | **`notification`** | `NotificationRetryWorker` | RabbitMQ Backoff | Exponential backoff (1s, 5s, 30s) | Max 3 attempts before DLQ |

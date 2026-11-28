@@ -50,7 +50,7 @@ automotive-operations (Port 8091)
 6. `payment_records`, `payment_operations`, `payment_webhook_events`, `order_invoices`, `payment_refunds` (PostgreSQL): Dedicated financial state machine, Stripe operation idempotency log, durable webhook inbox, immutable integer-cent commercial invoices, and guarded refund ledger.
 7. `work_order`, `work_order_task`, `supplemental_quote` (PostgreSQL): Workshop execution tickets, tasks, and versioned repair quotes.
 
-### 2.2 Four Separate Authoritative State Machines (`P6-DEC-03`)
+### 2.2 Four Separate Authoritative State Machines (`P6-DEC-03`, `P7-DEC-01`)
 
 ```text
 1. Checkout Attempt / Saga State Machine:
@@ -77,9 +77,11 @@ automotive-operations (Port 8091)
                     |                  |
                     +--> [CANCELLED]   +--> [REFUNDED]
 
-4. Order-Line & Work Order State Machines (Fulfillment):
+4. Order-Line, Entitlement & Work Order State Machines:
    Physical Line: fulfilled_quantity + cancelled_quantity <= quantity; shipped != delivered.
    Service Line:  booking_status IN ('NOT_APPLICABLE', 'ENTITLED_UNSCHEDULED', 'SCHEDULED', 'COMPLETED').
+   Entitlement:   [PENDING_PAYMENT] -> [AVAILABLE] <-> [SCHEDULING] -> [SCHEDULED] -> [IN_PROGRESS] -> [REDEEMED]
+                    (no V1 expiry; cancel before check-in restores SCHEDULED -> AVAILABLE; commercial cancel -> [CANCELLED]; uncertain -> [RECOVERY_REQUIRED]).
    Work Order:    [CREATED] -> [VEHICLE_CHECKED_IN] -> [IN_PROGRESS] <-> [PENDING_QUOTE_APPROVAL]/[QUOTE_APPROVED] -> [COMPLETED] | [CANCELLED].
 ```
 

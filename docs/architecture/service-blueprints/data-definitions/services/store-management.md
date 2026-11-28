@@ -125,12 +125,13 @@ CREATE TABLE store_management.bay_unavailability_blocks (
 CREATE TABLE store_management.service_appointments (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     appointment_number VARCHAR(32) NOT NULL UNIQUE,
+    operation_id UUID NOT NULL UNIQUE, -- Idempotent booking/attempt identity (P7-DEC-07, APT-02)
     store_id UUID NOT NULL REFERENCES store_management.store_branches(id) ON DELETE RESTRICT,
     customer_id UUID NOT NULL,
     order_id UUID NULL,             -- Opaque reference to automotive_operations.orders(id)
     checkout_attempt_id UUID NULL,  -- Opaque reference to automotive_operations.checkout_attempt(id)
-    entitlement_token VARCHAR(128) NULL,
-    assigned_bay_id UUID NULL REFERENCES store_management.service_bays(id) ON DELETE RESTRICT, -- Staff-only
+    work_order_id UUID NULL,        -- Opaque reference to automotive_operations.work_orders(id) (Part 8)
+    assigned_bay_id UUID NULL REFERENCES store_management.service_bays(id) ON DELETE RESTRICT, -- Staff-only; never exposed to customers
     customer_garage_vehicle_id UUID NULL, -- Optional convenience reference to identity-access
     vehicle_snapshot JSONB NOT NULL CHECK (jsonb_typeof(vehicle_snapshot) = 'object'), -- Immutable YMMT/VIN snapshot
     scheduled_start TIMESTAMPTZ NOT NULL,
@@ -138,15 +139,20 @@ CREATE TABLE store_management.service_appointments (
     total_service_duration_minutes INTEGER NOT NULL CHECK (total_service_duration_minutes > 0),
     buffer_minutes INTEGER NOT NULL DEFAULT 0 CHECK (buffer_minutes >= 0),
     status VARCHAR(32) NOT NULL DEFAULT 'HELD',
+    operational_exception_status VARCHAR(32) NOT NULL DEFAULT 'NONE',
     closure_review_required BOOLEAN NOT NULL DEFAULT FALSE,
     closure_exception_id UUID NULL REFERENCES store_management.store_calendar_exceptions(id) ON DELETE RESTRICT,
-    expires_at TIMESTAMPTZ NULL, -- Matches checkout_attempt.expires_at (10m) while HELD
+    expires_at TIMESTAMPTZ NULL, -- Matches checkout_attempt.expires_at (10m) while HELD only
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     version INTEGER NOT NULL DEFAULT 1,
     CONSTRAINT chk_appt_status CHECK (status IN (
-        'HELD', 'CONFIRMED', 'CHECKED_IN', 'IN_SERVICE', 'COMPLETED',
-        'RELEASED', 'EXPIRED', 'CANCELLED', 'RESCHEDULED', 'NO_SHOW'
+        'HELD', 'BOOKED', 'CHECKED_IN', 'IN_SERVICE', 'COMPLETED',
+        'RELEASED', 'EXPIRED', 'CANCELLED', 'NO_SHOW'
+    )),
+    CONSTRAINT chk_appt_exception_status CHECK (operational_exception_status IN (
+        'NONE', 'CLOSURE_REVIEW_REQUIRED', 'BAY_REASSIGNED',
+        'BAY_OUTAGE_REVIEW', 'LATE_ARRIVAL_REVIEW', 'OVERRUN_REVIEW', 'NO_SHOW_RELEASED_FOR_REBOOK'
     )),
     CONSTRAINT chk_appt_duration CHECK (scheduled_end > scheduled_start)
 );
@@ -154,17 +160,36 @@ CREATE TABLE store_management.service_appointments (
 CREATE INDEX idx_appts_store_schedule ON store_management.service_appointments (store_id, scheduled_start);
 CREATE INDEX idx_appts_customer ON store_management.service_appointments (customer_id, scheduled_start DESC);
 CREATE INDEX idx_appts_checkout_attempt ON store_management.service_appointments (checkout_attempt_id) WHERE checkout_attempt_id IS NOT NULL;
-CREATE UNIQUE INDEX idx_appts_active_entitlement ON store_management.service_appointments (entitlement_token)
-WHERE entitlement_token IS NOT NULL AND status NOT IN ('CANCELLED', 'RELEASED', 'EXPIRED', 'NO_SHOW');
 
 CREATE TABLE store_management.appointment_services (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     appointment_id UUID NOT NULL REFERENCES store_management.service_appointments(id) ON DELETE RESTRICT,
+    entitlement_id UUID NULL,       -- Opaque reference to automotive_operations.service_entitlements(id) (NO cross-DB FK)
+    order_item_id UUID NULL,        -- Opaque reference to automotive_operations.order_items(id)
     service_id UUID NOT NULL,
     sequence_order SMALLINT NOT NULL CHECK (sequence_order >= 1),
     service_code VARCHAR(64) NOT NULL,
     estimated_duration_minutes INTEGER NOT NULL CHECK (estimated_duration_minutes > 0),
-    CONSTRAINT uq_appt_service_seq UNIQUE (appointment_id, sequence_order)
+    task_execution_status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+    completed_at TIMESTAMPTZ NULL,
+    CONSTRAINT uq_appt_service_seq UNIQUE (appointment_id, sequence_order),
+    CONSTRAINT chk_appt_service_task_status CHECK (task_execution_status IN (
+        'PENDING', 'IN_PROGRESS', 'COMPLETED', 'BLOCKED', 'CANCELLED', 'RELEASED_NO_SHOW'
+    ))
+);
+
+-- Prevents two active appointments from holding the same paid entitlement unit;
+-- excludes CANCELLED and staff-released NO_SHOW historical rows so legitimate rebooking succeeds (P7-DEC-07, P7-DEC-08)
+CREATE UNIQUE INDEX uq_active_appt_entitlement
+ON store_management.appointment_services (entitlement_id)
+WHERE entitlement_id IS NOT NULL AND task_execution_status NOT IN ('CANCELLED', 'RELEASED_NO_SHOW');
+
+-- Monotonic fencing watermark in store-management rejecting delayed commands from superseded scheduling attempts
+CREATE TABLE store_management.entitlement_fencing_watermarks (
+    entitlement_id UUID PRIMARY KEY,
+    max_fencing_generation BIGINT NOT NULL CHECK (max_fencing_generation >= 1),
+    last_operation_id UUID NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE store_management.bay_schedule_entries (
@@ -195,6 +220,8 @@ CREATE INDEX idx_schedule_lookup ON store_management.bay_schedule_entries (bay_i
 CREATE TABLE store_management.appointment_reschedule_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     appointment_id UUID NOT NULL REFERENCES store_management.service_appointments(id) ON DELETE RESTRICT,
+    idempotency_key UUID NOT NULL UNIQUE,
+    canonical_request_hash CHAR(64) NOT NULL,
     previous_start TIMESTAMPTZ NOT NULL,
     previous_end TIMESTAMPTZ NOT NULL,
     new_start TIMESTAMPTZ NOT NULL,
@@ -203,6 +230,17 @@ CREATE TABLE store_management.appointment_reschedule_logs (
     new_bay_entry_id UUID NOT NULL REFERENCES store_management.bay_schedule_entries(id) ON DELETE RESTRICT,
     rescheduled_by UUID NOT NULL,
     rescheduled_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Deduplicated 24h / 2h appointment reminders (P7-DEC-08, APT-13)
+CREATE TABLE store_management.appointment_reminders_sent (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    appointment_id UUID NOT NULL REFERENCES store_management.service_appointments(id) ON DELETE RESTRICT,
+    reminder_window VARCHAR(16) NOT NULL CHECK (reminder_window IN ('24H', '2H')),
+    scheduled_start_at_send TIMESTAMPTZ NOT NULL,
+    channel VARCHAR(16) NOT NULL CHECK (channel IN ('SMS', 'EMAIL')),
+    sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_appt_reminder_window UNIQUE (appointment_id, reminder_window, scheduled_start_at_send, channel)
 );
 ```
 
@@ -233,19 +271,57 @@ CREATE TABLE store_management.appointment_reschedule_logs (
      4. Evaluate active bays (`is_active = TRUE`, no active `bay_unavailability_blocks`, no `HELD`/`CONFIRMED` overlap) using the deterministic minimal-fragmentation best-fit heuristic (`bay_number ASC, bay_id ASC` tie-breaker).
      5. Insert `service_appointments` (`HELD`), `appointment_services`, `bay_schedule_entries` (`HELD`), and `outbox_event` (`ServiceSlotAvailabilityChangedEvent`); `COMMIT`. If GiST `23P01` exclusion fires from a concurrent transaction, retry candidate bays in the same request before returning `409 BAY_SLOT_UNAVAILABLE`.
 2. **Guarded Confirmation, Release & Non-Destructive History (`APT-17`, `APT-20`)**:
-   - `POST /bays/reservations/{id}/confirm`: Requires `status = 'HELD' AND expires_at > clock_timestamp()` (`affected_rows = 1`); transitions both `bay_schedule_entries` and `service_appointments` to `CONFIRMED`. Once `CONFIRMED`, the appointment never expires when the original 10m hold window passes. Late confirm after expiry returns `409 BAY_RESERVATION_EXPIRED` (never resurrects).
-   - `DELETE /bays/reservations/{id}` (Release) & `POST /appointments/{id}/cancel`: Perform guarded status transitions (`HELD -> RELEASED` or `CONFIRMED -> CANCELLED`) and **never physically delete** historical `bay_schedule_entries` or `service_appointments` rows.
+   - `POST /bays/reservations/{id}/confirm`: Requires `status = 'HELD' AND expires_at > clock_timestamp()` (`affected_rows = 1`); transitions `bay_schedule_entries` to `CONFIRMED` and `service_appointments` to `BOOKED`. Once `BOOKED`, the appointment never expires when the original 10m hold window passes. Late confirm after expiry returns `409 BAY_RESERVATION_EXPIRED` (never resurrects).
+   - `DELETE /bays/reservations/{id}` (Release) & `POST /appointments/{id}/cancel`: Perform guarded status transitions (`HELD -> RELEASED`, or `BOOKED -> CANCELLED` + `appointment_services.task_execution_status = 'CANCELLED'`) and **never physically delete** historical `bay_schedule_entries` or `service_appointments` rows.
 3. **Background Expiration Janitor (`BayReservationJanitorJob`)**: Runs every 60s (`FOR UPDATE SKIP LOCKED` on `status = 'HELD' AND expires_at <= clock_timestamp()`), transitioning expired holds to `EXPIRED` and emitting `ServiceSlotAvailabilityChangedEvent`.
 
 ---
 
-## 4. Part 7 Deferred Schema Dependencies (`APT-01`–`APT-13`)
+## 4. Part 7 Rescheduling, Cancellation, Bay-Outage & Reminder SQL Protocols (`P7-DEC-04`, `P7-DEC-05`, `P7-DEC-08`)
 
-- **`store_management.redemption_attempt` (Pending Part 7)**: Durable attempt-tracking table for `ACT-APT-010` (`SCHEDULE_LATER` entitlement redemption) with `fencing_token`, `lease_deadline`, and reconciliation states (`PENDING_LOCK`, `CONFIRMED`, `ABORTED_SLOT_UNAVAILABLE`, `FAILED`). Owned by `store_management_db` / `store_management`; exact DDL and full cancellation/reschedule matrix (`APT-01`–`APT-13`) will be finalized in Part 7.
+1. **Atomic Same-Store Rescheduling (`P7-DEC-04`, `APT-11` — Overlapping Same-Bay GiST Safe)**:
+   - Because `EXCLUDE USING GIST (bay_id WITH =, booked_period WITH &&) WHERE (status IN ('HELD', 'CONFIRMED'))` is **nondeferrable**, the transaction **first retires the old `CONFIRMED` entry to `RESCHEDULED` before inserting the replacement `CONFIRMED` entry** (if the new slot fails with `23P01`, the entire TX rolls back, preserving the original `BOOKED` appointment and `CONFIRMED` bay entry):
+     ```sql
+     BEGIN;
+     SELECT id, store_id, customer_id, status, version, assigned_bay_id, scheduled_start, scheduled_end
+     FROM store_management.service_appointments
+     WHERE id = :appointment_id FOR UPDATE;
+     -- Verify customer_id, status = 'BOOKED', version = :expected_version, store hours/DST, and idempotency_key
+
+     UPDATE store_management.bay_schedule_entries
+     SET status = 'RESCHEDULED', version = version + 1, updated_at = clock_timestamp()
+     WHERE appointment_id = :appointment_id AND status = 'CONFIRMED'
+     RETURNING id INTO :old_entry_id;
+
+     INSERT INTO store_management.bay_schedule_entries (
+         store_id, bay_id, appointment_id, booked_period, status, idempotency_key, canonical_request_hash, expires_at
+     ) VALUES (
+         :store_id, :best_fit_bay_id, :appointment_id, tstzrange(:new_start, :new_end, '[)'),
+         'CONFIRMED', :reschedule_idempotency_key, :req_hash, :new_end
+     ) RETURNING id INTO :new_entry_id; -- 23P01 rolls back entire TX, keeping old booking intact
+
+     UPDATE store_management.service_appointments
+     SET scheduled_start = :new_start, scheduled_end = :new_end,
+         assigned_bay_id = :best_fit_bay_id, version = version + 1, updated_at = clock_timestamp()
+     WHERE id = :appointment_id;
+
+     INSERT INTO store_management.appointment_reschedule_logs (...) VALUES (...);
+     INSERT INTO store_management.outbox_event (...) VALUES ('AppointmentRescheduledEvent', ...);
+     COMMIT;
+     ```
+2. **Pre-Check-In Cancellation (`P7-DEC-05`, `APT-12`)**:
+   - `UPDATE store_management.service_appointments SET status = 'CANCELLED', version = version + 1 WHERE id = :id AND status = 'BOOKED' AND version = :expected_version` (`affected_rows = 1`; `IN_SERVICE` returns `409 CANCELLATION_REQUIRES_STAFF_REVIEW`). Updates `bay_schedule_entries` (`CONFIRMED -> CANCELLED`), `appointment_services` (`task_execution_status = 'CANCELLED'`), and emits `AppointmentCancelledEvent` so `automotive-operations` restores eligible unused entitlements (`SCHEDULED -> AVAILABLE`).
+3. **Bay Outage Reassignment (`P7-DEC-08`)**:
+   - When `bay_unavailability_blocks` is inserted for `bay_id`, `store-management` queries affected future `BOOKED` appointments, attempts atomic same-time reassignment to another free bay (`RESCHEDULED` + new `CONFIRMED` `bay_schedule_entries`, `operational_exception_status = 'BAY_REASSIGNED'`), or flags `operational_exception_status = 'BAY_OUTAGE_REVIEW'` + emits `AppointmentRequiresStaffReviewEvent` if no free bay exists.
+4. **Deduplicated Reminders (`APT-13`)**:
+   - `AppointmentReminderJob` executes `INSERT INTO store_management.appointment_reminders_sent (...) VALUES (...) ON CONFLICT DO NOTHING RETURNING id`; only when 1 row is inserted does it emit the outbox reminder to `notification` (rescheduling updates `scheduled_start`, cleanly re-arming reminders for the new time).
+5. **Cross-Service Fencing Watermark & No-Show Release (`ACT-APT-010`, `P7-DEC-07`, `P7-DEC-08`)**:
+   - **Fencing Check in `store-management` Booking TX**: Before inserting `service_appointments` (`BOOKED`), `store-management` locks `entitlement_fencing_watermarks` (`INSERT ... ON CONFLICT (entitlement_id) DO NOTHING`, then `SELECT ... FOR UPDATE`). If `last_operation_id = :operation_id`, replay existing booking; if `:fencing_generation <= max_fencing_generation`, abort with `409 STALE_FENCING_GENERATION`; otherwise advance `max_fencing_generation = :fencing_generation`, `last_operation_id = :operation_id`, and insert `appointment_services` (`uq_active_appt_entitlement`).
+   - **Staff-Authorized No-Show Release (`POST /api/v1/appointments/{id}/no-show/resolve-rebook`, STAFF)**: Locks `service_appointments WHERE id = :id AND status = 'NO_SHOW' AND version = :expected_version FOR UPDATE`, transitions `appointment_services.task_execution_status = 'RELEASED_NO_SHOW'` (preserving historical rows & `NO_SHOW` audit), sets `operational_exception_status = 'NO_SHOW_RELEASED_FOR_REBOOK'`, and emits `AppointmentNoShowReleasedEvent` so `automotive-operations` transitions `service_entitlements` `SCHEDULED -> AVAILABLE` (`current_appointment_id = NULL`, no refund/fee/expiry).
 
 ---
 
 ## Local Outbox & Consumer Inbox Tables (`store_management`)
 - **Messaging Role**: **Producer & Consumer**
-- **Service-Owned Flyway Instantiation**: Instantiates `store_management.outbox_event` (produces `StoreOfferingChangedEvent`, `ServiceSlotAvailabilityChangedEvent`, `AppointmentConfirmedEvent`, `AppointmentRescheduledEvent`, `AppointmentCancelledEvent`, `StoreClosureImpactedAppointmentsEvent`) and `store_management.consumer_inbox` / `store_management.consumer_retry_state` (consumes `OrderCancelledEvent`, `ServiceDefinitionChangedEvent`) via `backend/services/store-management/src/main/resources/db/migration/V*.sql`.
+- **Service-Owned Flyway Instantiation**: Instantiates `store_management.outbox_event` (produces `StoreOfferingChangedEvent`, `ServiceSlotAvailabilityChangedEvent`, `AppointmentBookedEvent`, `AppointmentRescheduledEvent`, `AppointmentCancelledEvent`, `AppointmentNoShowReleasedEvent`, `AppointmentRequiresStaffReviewEvent`, `StoreClosureImpactedAppointmentsEvent`) and `store_management.consumer_inbox` / `store_management.consumer_retry_state` (consumes `OrderCancelledEvent`, `ServiceDefinitionChangedEvent`, `CheckoutEntitlementsLinkedEvent`) via `backend/services/store-management/src/main/resources/db/migration/V*.sql`.
 - **Canonical Schema Reference**: Follow [`../events-and-projections.md`](../events-and-projections.md) (no shared cross-service tables; instantiated in `store_management` within `store_management_db`).

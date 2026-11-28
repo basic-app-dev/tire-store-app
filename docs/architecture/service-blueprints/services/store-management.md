@@ -28,11 +28,12 @@ store-management (Port 8098)
 2. `store_operating_hours` & `store_calendar_exceptions`: Multiple opening intervals per weekday, holidays, modified hours, and emergency closures.
 3. `store_service_offerings`: `(store_id, service_id, is_offered)` — operational offering only (`automotive-product.store_service_price` owns USD pricing).
 4. `service_bays` & `bay_unavailability_blocks`: Active bays (all active bays at a store are interchangeable for all offered services in V1; `bay_number` is internal staff-only and never exposed to customers).
-5. `service_appointments`, `appointment_services` & `bay_schedule_entries`: One appointment = one vehicle visit at one store with 1+ services scheduled sequentially in one auto-selected bay.
-   - **Canonical Hold / Appointment Lifecycle**:
-     - `HELD` (10m checkout-entry deadline) → `CONFIRMED` (payment/order confirmed; durable past 10m) → `CHECKED_IN` → `IN_SERVICE` → `COMPLETED`
-     - `HELD` → `EXPIRED` (10m timeout / in-TX retirement) or `RELEASED` (checkout cancel/compensation)
-     - `CONFIRMED` → `RESCHEDULED` (new bay/slot committed) or `CANCELLED` (non-destructive) or `NO_SHOW`
+5. `service_appointments`, `appointment_services`, `bay_schedule_entries`, `appointment_reschedule_logs`, & `appointment_reminders_sent`: One appointment = one vehicle visit at one store with 1+ sequential services in one auto-selected bay.
+   - **Canonical Appointment Lifecycle (`P7-DEC-03`, separate from `bay_schedule_entries`)**:
+     - `HELD` (10m checkout hold only) $\to$ `BOOKED` (confirmed paid/scheduled visit; `bay_schedule_entries = CONFIRMED`) $\to$ `CHECKED_IN` $\to$ `IN_SERVICE` $\to$ `COMPLETED` (only after all `appointment_services` / Part 8 tasks resolve)
+     - `HELD` $\to$ `EXPIRED` (10m timeout / in-TX retirement) or `RELEASED` (checkout cancel/compensation)
+     - `BOOKED` $\to$ `CANCELLED` (pre-check-in; restores eligible unused entitlements, no auto-fee/refund) or `NO_SHOW` (staff-only; no auto-fee/redemption/refund)
+   - **Bay Occupancy Lifecycle (`bay_schedule_entries`)**: `HELD`, `CONFIRMED`, `RELEASED`, `EXPIRED`, `CANCELLED`, `RESCHEDULED` (`P5-DEC-10`).
 
 ---
 
@@ -52,11 +53,11 @@ store-management (Port 8098)
   - **Request**: `{ store_id, checkout_attempt_id, idempotency_key, expires_at, scheduled_start, scheduled_end, vehicle_snapshot, customer_id, services:[{service_id, service_code, estimated_duration_minutes}] }` (**never accepts customer-chosen `bay_id`**).
   - **Algorithm**: Claims `idempotency_key` + `canonical_request_hash`, validates `expires_at` (shared 10m deadline from `checkout_attempt`), validates operating interval & IANA DST local time, atomically retires conflicting expired `HELD` rows (`expires_at <= clock_timestamp()`), picks best-fit active bay, and inserts `service_appointments` (`HELD`) + `appointment_services` + `bay_schedule_entries` (`HELD`) in **one local PostgreSQL TX**.
   - **Response (`201 Created`)**: Returns `appointment_id`, `bay_reservation_id` (opaque hold ID), `status: "HELD"`, `expires_at` (**omits `bay_number` / `assigned_bay_id` for customer-facing payloads**).
-- **ACT-STR-008**: Confirm Bay Hold & Appointment (`POST /api/v1/stores/bays/reservations/{id}/confirm`) — Guards `status = 'HELD' AND expires_at > clock_timestamp()` (`affected_rows = 1`); transitions to `CONFIRMED` (or returns `409 BAY_RESERVATION_EXPIRED`).
-- **ACT-STR-009**: Release Bay Hold (`DELETE /api/v1/stores/bays/reservations/{id}`) — Non-destructively transitions `HELD -> RELEASED` (retains row for audit).
+- **ACT-STR-008**: Confirm Bay Hold & Appointment (`POST /api/v1/stores/bays/reservations/{id}/confirm`, INTERNAL / SAGA) — Guards `status = 'HELD' AND expires_at > clock_timestamp()` (`affected_rows = 1`); transitions `bay_schedule_entries` to `CONFIRMED` and `service_appointments` to `BOOKED` (or returns `409 BAY_RESERVATION_EXPIRED`).
+- **ACT-STR-009**: Release Bay Hold (`DELETE /api/v1/stores/bays/reservations/{id}`, INTERNAL / SAGA) — Non-destructively transitions `HELD -> RELEASED` (retains row for audit).
 - **ACT-STR-010**: `BayReservationJanitorJob` (`NO HTTP ENDPOINT`, every 60s, `SKIP LOCKED`) — Transitions expired `HELD` entries to `EXPIRED` and emits `ServiceSlotAvailabilityChangedEvent`.
-- **ACT-STR-011**: Query Real-Time Bay Schedule Grid (`GET /api/v1/stores/{id}/bays/schedule`, STAFF) — Staff-only view showing `assigned_bay_id` / `bay_number` and `closure_review_required` flags.
-- **ACT-STR-013**: Configure Store Bays & Maintenance Blocks (`POST /api/v1/stores/admin/stores/{id}/bays`) — Manages active bays and `bay_unavailability_blocks`.
+- **ACT-STR-011**: Query Real-Time Bay Schedule Grid (`GET /api/v1/stores/{id}/bays/schedule`, STAFF) — Staff-only view showing `assigned_bay_id` / `bay_number` and `operational_exception_status` / `closure_review_required` flags.
+- **ACT-STR-013**: Configure Store Bays & Maintenance Blocks (`POST /api/v1/stores/admin/stores/{id}/bays`, STAFF) — Manages active bays and `bay_unavailability_blocks`, triggering atomic same-time bay reassignment or `BAY_OUTAGE_REVIEW` flagging (`P7-DEC-08`).
 
 ### 3.3 Module 3: Appointment Management (`ACT-APT-001`–`010`, Consolidated into `store-management` :8098)
 
@@ -76,46 +77,52 @@ store-management (Port 8098)
   - Consolidated into `store-management` local ACID transactions inside `ACT-STR-007` (hold) and `ACT-STR-008` (confirm). No cross-service REST call between appointment and bay scheduling.
 - **ACT-APT-003**: Get Appointment Booking Details (`GET /api/v1/appointments/{id}`, CUSTOMER / STAFF) | SLO: < 25 ms.
   - Returns appointment status, store summary, vehicle snapshot, scheduled window, and services; **omits `assigned_bay_id` and `bay_number` for customer callers**.
-- **ACT-APT-004**: Reschedule Service Appointment (`POST /api/v1/appointments/{id}/reschedule`, CUSTOMER / STAFF) | SLO: < 120 ms.
-  - Single local ACID transaction inside `store-management`: validates new slot against store hours/closures, acquires new best-fit `bay_schedule_entries` row, releases previous bay entry (`RESCHEDULED`), updates `service_appointments`, and inserts `appointment_reschedule_logs` + `AppointmentRescheduledEvent` outbox record (Part 7 finalizes entitlement/reschedule matrix, `APT-11`).
-- **ACT-APT-005**: Cancel Customer Appointment (`POST /api/v1/appointments/{id}/cancel`, CUSTOMER / STAFF) | SLO: < 60 ms.
-  - Single local ACID transaction: guarded non-destructive transition to `CANCELLED`, releases active `bay_schedule_entries` (`CANCELLED`), and emits `AppointmentCancelledEvent` (`APT-12` refund/entitlement matrix finalized in Part 7).
+- **ACT-APT-004**: Reschedule Service Appointment (`POST /api/v1/appointments/{id}/reschedule`, CUSTOMER / STAFF, `Idempotency-Key` + `expected_version` required) | SLO: < 120 ms.
+  - Single local ACID transaction inside `store-management` (`P7-DEC-04`, `APT-11`): verifies `status = 'BOOKED'`, customer ownership, store hours/closures/DST, retires old `bay_schedule_entries` (`CONFIRMED -> RESCHEDULED`) before inserting replacement `CONFIRMED` entry, updates `service_appointments` + `appointment_reschedule_logs`, and emits `AppointmentRescheduledEvent`. Rollback on `23P01` preserves the original booking; does not touch commercial orders or allocated materials.
+- **ACT-APT-005**: Cancel Customer Appointment (`POST /api/v1/appointments/{id}/cancel`, CUSTOMER [pre-check-in only] / STAFF, `expected_version` required) | SLO: < 60 ms.
+  - Single local ACID transaction (`P7-DEC-05`, `APT-12`): guarded `BOOKED -> CANCELLED` (`affected_rows = 1`; `IN_SERVICE` returns `409 CANCELLATION_REQUIRES_STAFF_REVIEW`), updates `bay_schedule_entries` (`CANCELLED`) and `appointment_services` (`task_execution_status = 'CANCELLED'`), and emits `AppointmentCancelledEvent` so `automotive-operations` restores eligible unused entitlements (`SCHEDULED -> AVAILABLE`) without automatic fees or refunds.
 - **ACT-APT-006**: Confirm Shop Walk-In Customer Intake (`POST /api/v1/appointments/walk-in`, STAFF) | SLO: < 70 ms.
   - Binds drive-in vehicle immediately to best-fit available service bay in one local ACID transaction.
-- **ACT-APT-007**: Mark Appointment Vehicle Checked-In (`POST /api/v1/appointments/{id}/check-in`, STAFF) | SLO: < 40 ms.
-  - Technician scans customer QR / looks up name; transitions `CONFIRMED -> CHECKED_IN`.
+- **ACT-APT-007**: Mark Appointment Checked-In / No-Show / Exception (`POST /api/v1/appointments/{id}/check-in`, `POST .../no-show`, `POST .../exceptions`, STAFF) | SLO: < 40 ms.
+  - Guarded transitions (`BOOKED -> CHECKED_IN`, `BOOKED -> NO_SHOW` without auto-fee/redemption/refund, `IN_SERVICE -> COMPLETED` when all Part 8 tasks resolve) and `LATE_ARRIVAL_REVIEW` / `OVERRUN_REVIEW` exception flagging without displacing confirmed future bookings (`P7-DEC-08`).
 - **ACT-APT-008**: Query Customer Upcoming Appointments (`GET /api/v1/appointments/customer/{customerId}`, CUSTOMER) | SLO: < 30 ms.
   - Returns customer appointments ordered by `scheduled_start`; **never exposes `assigned_bay_id` or `bay_number`**.
 - **ACT-APT-009**: Dispatch Automated Appointment Reminder (`AppointmentReminderJob`, `NO HTTP ENDPOINT`, Cron every 15m)
-  - Queries `CONFIRMED` appointments scheduled in next 24h & 2h; dispatches SMS/email via `notification` (`APT-13`).
-- **ACT-APT-010**: Redeem `SCHEDULE_LATER` Service Entitlement (`POST /api/v1/appointments/entitlements/redeem`, CUSTOMER) | SLO: < 120 ms.
+  - Queries `BOOKED` appointments in next 24h & 2h, inserts into `appointment_reminders_sent` (`ON CONFLICT DO NOTHING`) for deduplication (`APT-13`), and dispatches SMS/email via `notification`.
+- **ACT-APT-010**: Schedule `SCHEDULE_LATER` Paid Entitlement (`POST /api/v1/appointments/entitlements/schedule` [legacy alias `/redeem`], CUSTOMER) | SLO: < 120 ms.
   - **Request Headers**: `Idempotency-Key: {uuid}`, `Authorization: Bearer {jwt}`
-  - **Request Body** *(no `bay_id` accepted)*:
+  - **Request Body** *(no `bay_id` accepted; `entitlement_ids` verified against JWT `customer_id`, `store_id`, and `vehicle_snapshot`)*:
     ```json
     {
-      "redemption_token": "ent_tok_998877",
+      "entitlement_ids": ["e1a2b3c4-1111-4000-8000-000000000001"],
       "store_id": "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
       "requested_slot": {
-        "start_time": "2026-11-28T10:00:00Z",
-        "end_time": "2026-11-28T11:00:00Z"
+        "start_time": "2026-12-19T10:00:00Z",
+        "end_time": "2026-12-19T11:00:00Z"
       }
     }
     ```
-  - **Response (`201 Created`)** *(no `bay_id` or `bay_number` exposed)*:
+  - **Response (`201 Created` / `200 OK` replay)** *(no `bay_id` or `bay_number` exposed)*:
     ```json
     {
       "appointment_id": "apt-9988-7766",
-      "redemption_attempt_id": "att-4455-6677",
-      "status": "CONFIRMED",
+      "scheduling_attempt_id": "att-4455-6677",
+      "status": "BOOKED",
       "booking_pass_url": "/passes/apt-9988-7766"
     }
     ```
-  - **Fenced Coordination Protocol & Part 7 Dependencies (`APT-01`–`APT-10`, owned by `store-management`)**:
-    1. *Durable Attempt*: `store-management` persists `redemption_attempt` (`PENDING_LOCK`, `lease_deadline = clock_timestamp() + INTERVAL '15 min'`).
-    2. *Fenced Lease Lock*: Calls `automotive-operations` `POST /api/v1/automotive/operations/entitlements/{token}/lock-for-redemption` with `attempt_id` and monotonic `fencing_token` (CAS on `status = 'ISSUED'` or expired `REDEMPTION_PENDING`; returns `409` on active conflict).
-    3. *Local ACID Bay + Appointment Hold*: Inside `store_management_db`, `store-management` selects best-fit bay and inserts `bay_schedule_entries` (`HELD`) + `service_appointments` (`PENDING_ENTITLEMENT_CONFIRMATION`). If unavailable, releases entitlement lock in `automotive-operations`.
-    4. *Commit Entitlement*: Calls `automotive-operations` `POST .../commit-redemption` with `attempt_id` and `fencing_token` (`REDEMPTION_PENDING -> REDEEMED`; stale fencing token rejected with `409`).
-    5. *Local ACID Confirm & Crash Reconciliation*: `store-management` transitions local `bay_schedule_entries` and `service_appointments` to `CONFIRMED` in one local TX. `AppointmentRedemptionReconciliationJob` sweeps `PENDING_*` attempts past lease deadline. *(Full state matrix, refund/cancellation rules, and `redemption_attempt` DDL finalized in Part 7: `APT-01`–`APT-13`.)*
+  - **Fenced Coordination Protocol (`P7-DEC-02`, `P7-DEC-07`, `APT-01`–`APT-09`)**:
+    1. *Operations Claim*: `automotive-operations` persists `entitlement_scheduling_attempts` (`CLAIMED`, `operation_id`, `canonical_request_hash`) and atomically transitions eligible `service_entitlements` (`AVAILABLE -> SCHEDULING`, monotonic `fencing_generation = fencing_generation + 1`, 5m `lease_expires_at`).
+    2. *Store-Management Local ACID Booking & Monotonic Fencing*: `automotive-operations` calls `store-management` internal booking (`operation_id`, `fencing_generation`, `customer_id`, `store_id`, `vehicle_snapshot`, `entitlement_ids`, `requested_slot`). Inside its local TX, `store-management` locks `entitlement_fencing_watermarks` (`FOR UPDATE`), replays if `last_operation_id = :operation_id`, rejects stale requests (`:fencing_generation <= max_fencing_generation`) with `409 STALE_FENCING_GENERATION`, advances `max_fencing_generation`, and inserts `service_appointments` (`BOOKED`), `appointment_services` (`uq_active_appt_entitlement`), `bay_schedule_entries` (`CONFIRMED`), and `AppointmentBookedEvent` outbox. *(Transactional limit: `store-management` cannot read `automotive_operations` DB in the same ACID TX; therefore `EntitlementSchedulingReconciliationJob` MUST query `store-management` by `opA` before ever allowing Attempt B to start, blocking Attempt B with `409` while `opA` is `RECOVERY_REQUIRED`.)*
+    3. *Stale Attempt A (`gen=1`) vs. Newer Attempt B (`gen=2`) Worked Example*: Attempt A (`op-A`, `gen=1`) is delayed in-flight past its 5m lease. `EntitlementSchedulingReconciliationJob` queries `GET /appointments/by-operation/op-A` $\to$ `404` (confirmed not booked), releases `service_entitlements` to `AVAILABLE` (`gen=1`). Customer starts Attempt B (`op-B`, `gen=2`), which books in `store-management` setting `entitlement_fencing_watermarks.max_fencing_generation = 2`. When delayed `op-A` (`gen=1`) later arrives at `store-management`, `1 <= 2` triggers `409 STALE_FENCING_GENERATION` (and `uq_active_appt_entitlement` also blocks it), preventing any competing booking.
+    4. *Reconcile & Transition to `SCHEDULED`*: On `201`/`200`, `automotive-operations` transitions `service_entitlements` to `SCHEDULED` (`current_appointment_id`, `scheduled_operation_id`) and attempt to `BOOKED`. (**`REDEEMED` occurs ONLY after Part 8 task completion**, never at booking time!)
+    5. *No-Show Entitlement Reuse (`P7-DEC-08`)*: Staff invokes `POST /api/v1/appointments/{id}/no-show/resolve-rebook`, transitioning `appointment_services.task_execution_status` to `'RELEASED_NO_SHOW'` (excluded from `uq_active_appt_entitlement` while preserving historical `NO_SHOW` rows) and emitting `AppointmentNoShowReleasedEvent` so `automotive-operations` restores `service_entitlements` to `AVAILABLE` (`current_appointment_id = NULL`, no refund/fee/expiry). Any rebook attempt before `service_entitlements` reaches `AVAILABLE` is rejected (`409 ENTITLEMENT_NOT_AVAILABLE`).
+
+### 3.4 Part 7 Race Conditions, Worked Scenarios & Part 8 Handoff (`P7-DEC-06`–`P7-DEC-08`)
+
+- **12 Concurrency & Race Guarantees (`P7-DEC-07`)**: (1) Concurrent two-device scheduling $\to$ `service_entitlements` row lock (`AVAILABLE -> SCHEDULING`) + `uq_active_appt_entitlement`; (2) Duplicate `Idempotency-Key` + same payload $\to$ `uq_sched_attempt_idemp` replays `BOOKED`; (3) Same key + different payload $\to$ `canonical_request_hash` mismatch returns `409`; (4) Booking committed, ack lost $\to$ `operation_id` lookup reconciles `SCHEDULING -> SCHEDULED`; (5) Worker crashes after claim $\to$ `EntitlementSchedulingReconciliationJob` queries `operation_id` first; (6) Lease expires while original booking still running $\to$ `operation_id` + `fencing_generation` guard prevents double-booking; (7) Cancel overlaps reschedule $\to$ `service_appointments` `FOR UPDATE` + `expected_version` serializes winner; (8) Cancel overlaps check-in $\to$ `service_appointments` `FOR UPDATE` (`BOOKED -> CHECKED_IN` blocks subsequent pre-check-in cancel with `409`); (9) Completion event delivered twice $\to$ `consumer_inbox(consumer_name, event_id)` + `WHERE redeemed_at IS NULL`; (10) Refund races with completion $\to$ `service_entitlements` `FOR UPDATE` (`REDEEMED` blocks refund of performed service, `CANCELLED` blocks completion); (11) Reschedule redeemed entitlement $\to$ `status = 'REDEEMED'` rejected; (12) Two workers redeem same entitlement $\to$ `WHERE status IN ('SCHEDULED', 'IN_PROGRESS') AND redeemed_at IS NULL` (`affected_rows = 1`).
+- **18 Worked Operational Scenarios**: Covers (1–2) material-free `SCHEDULE_LATER` purchase (`AVAILABLE`, no bay/stock hold) & booking 3 weeks later (`SCHEDULING -> SCHEDULED`, `BOOKED`), (3–4) refresh during uncertain attempt & two-device race, (5) multi-service single-visit booking (`Oil 30m + Inspection 30m + Brake 60m + buffer`), (6–7) atomic same-store reschedule & failed reschedule preserving original booking, (8–10) pre-check-in cancel restoring `AVAILABLE`, refund request via Part 6 `payment_refunds`, & `IN_SERVICE` cancel blocked (`409`), (11–12) `CHECKED_IN` with 1/3 tasks done (`IN_SERVICE`, not `COMPLETED`) & `NO_SHOW` (no auto-fee/redemption/refund), (13–14) store closure review flag & bay-outage same-time reassignment, and (15–18) post-lease callback reconciliation, crash recovery via `operation_id`, duplicate completion event dedupe, and double-redemption rejection.
+- **Part 8 Handoff Contract**: Part 8 creates `work_orders` and `work_order_tasks` (`1:1` with `appointment_services.entitlement_id`), executes manual technician assignment and material consumption, emits `WorkOrderTaskCompletedEvent` / `WorkOrderCompletedEvent` via outbox, which transitions `service_entitlements` (`IN_PROGRESS -> REDEEMED` once) and `service_appointments` (`IN_SERVICE -> COMPLETED` once all tasks resolve).
 
 ---
 

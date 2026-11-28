@@ -113,12 +113,14 @@ sequenceDiagram
 
 ## 4. Appointment & Workshop Operations
 
-### WF-07: Unscheduled Service Entitlement (SCHEDULE_LATER) Redemption *(Merged into `store-management` :8098)*
-- **Trigger**: Customer purchased a **material-free** service (`requires_store_materials = FALSE`) online with `SCHEDULE_LATER` and is now booking an appointment. *(Parts-dependent services must be scheduled at checkout per `P5-DEC-07`.)*
-- **Participating Services**: `store-management` (:8098, *Appointment Management + Bay Scheduling*), `automotive-operations` (:8091), `notification` (:8095).
-- **Coordination Protocol (Part 7 Finalization — Local Bay+Appointment TX inside `store-management`, Fenced Entitlement Handshake with `automotive-operations`)**:
-  1. Customer submits `POST /api/v1/appointments/entitlements/redeem` on `store-management` (:8098) with `redemption_token`, `store_id`, and requested slot.
-  2. `store-management` generates unique `redemption_attempt_id: att-7766-5544` and executes the fenced entitlement lock (`automotive-operations`), local ACID bay+appointment hold/confirm (`store-management`), and entitlement commit (`automotive-operations`) per Part 7 (`APT-01`–`APT-12`).
+### WF-07: Unscheduled Service Entitlement (SCHEDULE_LATER) Scheduling *(Part 7 — `P7-DEC-01`, `P7-DEC-02`, `P7-DEC-07`)*
+- **Trigger**: Customer purchased a **material-free** service (`requires_store_materials = FALSE`) online with `SCHEDULE_LATER` (`service_entitlements.status = 'AVAILABLE'`, no V1 auto-expiry) and is now booking an appointment. *(Parts-dependent services must be scheduled at checkout per `P5-DEC-07`.)*
+- **Participating Services**: `automotive-operations` (:8091, *Entitlement Owner*), `store-management` (:8098, *Appointment Management + Bay Scheduling*), `notification` (:8095).
+- **Coordination Protocol**:
+  1. Customer submits `POST /api/v1/appointments/entitlements/schedule` with `entitlement_ids`, `store_id`, and `requested_slot` (no `bay_id`).
+  2. `automotive-operations` persists `entitlement_scheduling_attempts` (`CLAIMED`, `operation_id`, `canonical_request_hash`) and atomically claims `service_entitlements` (`AVAILABLE -> SCHEDULING`, operations-allocated monotonic `fencing_generation`, 5m lease).
+  3. `store-management` atomically creates `service_appointments` (`BOOKED`), `appointment_services` (`uq_active_appt_entitlement`), and `bay_schedule_entries` (`CONFIRMED`) by `operation_id`.
+  4. `automotive-operations` transitions `service_entitlements` to `SCHEDULED` (`REDEEMED` occurs **only** after Part 8 task completion). On timeout, `EntitlementSchedulingReconciliationJob` queries `store-management` by `operation_id` before releasing any claim.
 - **Activities Involved**: `ACT-APT-010`, `ACT-STR-007`, `ACT-STR-008`, `ACT-OPS-004`, `ACT-NOT-003`.
 
 ### WF-08: Workshop Execution, Inspection & Supplemental Quote Approval

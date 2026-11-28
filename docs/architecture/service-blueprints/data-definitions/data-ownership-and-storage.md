@@ -31,7 +31,7 @@ Every piece of mutable business state has exactly one authoritative owning servi
 | **Work Order Ticket** | `automotive-operations`| Work Order Execution| PostgreSQL | UUID (`work_order_id`) | Technicians, Store Staff | Local ACID / Pessimistic | 7 Years (Permanent) |
 | **Work Order Task Checklist** | `automotive-operations`| Work Order Execution| PostgreSQL | UUID (`task_id`) | Technicians, Shop Workers | Local ACID | 7 Years |
 | **Supplemental Repair Quote** | `automotive-operations`| Work Order Execution| PostgreSQL | UUID (`quote_id`, `revision`) | Customer, Service Advisor | Local ACID / Cryptographic | 7 Years |
-| **Service Entitlement** | `automotive-operations`| Order & Fulfillment | PostgreSQL | UUID (`entitlement_token`) | Store Mgt (Appt), Customer | Local ACID | 365 Days (Configurable) |
+| **Service Entitlement & Scheduling Attempt** | `automotive-operations`| Order & Fulfillment | PostgreSQL | UUID (`entitlement_id`, `attempt_id`), `unit_sequence` | Store Mgt (Appt), Customer | Local ACID | No automatic expiry in V1 (`P7-DEC-02`); 7 Years audit |
 | **Physical Store Branch** | `store-management` | Store Administration | PostgreSQL + PostGIS| UUID (`store_id`) | All Services, APISIX | Strong Authoritative | Permanent Active |
 | **Store Operating Hours & Closures** | `store-management` | Store Administration | PostgreSQL | `(store_id, day_of_week, interval_seq)` + `store_calendar_exceptions` | Operations, Web | Strong Authoritative | Permanent Active |
 | **Service Bay Facility** | `store-management` | Bay Scheduling | PostgreSQL | UUID (`bay_id`) | Operations, Staff | Strong Authoritative | Permanent Active |
