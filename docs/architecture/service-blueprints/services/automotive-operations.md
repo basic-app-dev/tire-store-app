@@ -48,7 +48,9 @@ automotive-operations (Port 8091)
      ```
 5. `checkout_saga_instance` & `checkout_saga_step` (PostgreSQL): Durable Saga coordinator + per-participant step intents (`operation_id`, `request_hash`, `status`, `attempt_count`, `next_retry_at`, `compensation_status`).
 6. `payment_records`, `payment_operations`, `payment_webhook_events`, `order_invoices`, `payment_refunds` (PostgreSQL): Dedicated financial state machine, Stripe operation idempotency log, durable webhook inbox, immutable integer-cent commercial invoices, and guarded refund ledger.
-7. `work_order`, `work_order_task`, `supplemental_quote` (PostgreSQL): Workshop execution tickets, tasks, and versioned repair quotes.
+7. `work_order` & `work_order_service` (`work_orders`, `work_order_services` — PostgreSQL, `P8-DEC-01`): Exactly two work-order tables (`work_order_tasks` retired). One `work_orders` row per vehicle visit (`UNIQUE (appointment_id)` / `visit_id`); one `work_order_services` row per purchased service unit (`UNIQUE (entitlement_id)`), with at most one currently assigned `employee_id`.
+8. `order_service_product_allocation` & `order_pickup_handover` (PostgreSQL, `P8-DEC-03`, `P8-DEC-06`): Binds purchased physical quantities to required services without double-counting, and secures one-time HMAC-SHA256 pickup handover PINs (`handover_operation_id`).
+9. `supplemental_quote` (`DEFERRED_BY_OWNER_V1` in V1 workshop execution per `P8-DEC-01`/`P8-DEC-02`).
 
 ### 2.2 Four Separate Authoritative State Machines (`P6-DEC-03`, `P7-DEC-01`)
 
@@ -82,7 +84,8 @@ automotive-operations (Port 8091)
    Service Line:  booking_status IN ('NOT_APPLICABLE', 'ENTITLED_UNSCHEDULED', 'SCHEDULED', 'COMPLETED').
    Entitlement:   [PENDING_PAYMENT] -> [AVAILABLE] <-> [SCHEDULING] -> [SCHEDULED] -> [IN_PROGRESS] -> [REDEEMED]
                     (no V1 expiry; cancel before check-in restores SCHEDULED -> AVAILABLE; commercial cancel -> [CANCELLED]; uncertain -> [RECOVERY_REQUIRED]).
-   Work Order:    [CREATED] -> [VEHICLE_CHECKED_IN] -> [IN_PROGRESS] <-> [PENDING_QUOTE_APPROVAL]/[QUOTE_APPROVED] -> [COMPLETED] | [CANCELLED].
+   Work Order Service: [PENDING] -> [IN_PROGRESS] -> [COMPLETED] (employee_id required before IN_PROGRESS; no pause/block/undo in V1).
+   Parent Work Order:  Derived strictly from child work_order_services: [PENDING] | [IN_PROGRESS] | [PARTIALLY_COMPLETED] | [COMPLETED] (+ [CANCELLED] if cancelled before work starts).
 ```
 
 ---
@@ -174,7 +177,7 @@ automotive-operations (Port 8091)
 - **Authoritative 10-Step Checkout Sequence**:
   1. *Atomic Cart Version Freeze & Line Lock*: Lua `CHECKOUT_FREEZE_AND_LOCK` verifies `cart.version == request.cart_version` (else `409 CART_VERSION_CONFLICT`), verifies `cart.store_id == request.store_id`, sets `cart:checkout-lock:{user_id}` (`900s` cache; PG `checkout_attempt` authoritative), and returns the frozen snapshot.
   2. *Single-Store, Single-Vehicle & Store-Offering Validation*: Verifies all items belong to `store_id`, any `SERVICE` lines share one `selected_vehicle` (if `customer_garage_vehicle_id` is supplied, verifies ownership), and `store-management` (`GET /stores/{id}/services`) confirms the store offers all requested services.
-  3. *Authoritative Price, Fitment & Store-Supplied Material Check*: Calls `automotive-product` (`POST /catalog/prices:batch` & material/fitment resolution). If any service has `requires_store_materials = TRUE`, verifies `appointment_selection.mode = 'SCHEDULE_NOW'` (`SCHEDULE_LATER` rejected with `422 APPOINTMENT_REQUIRED_FOR_PARTS_SERVICE`), resolves compatible store-supplied materials (no double-charging or double-reserving), and checks `approved_total_cents` (`409 CHECKOUT_VALIDATION_FAILED` on price/status mismatch, releasing Redis lock).
+  3. *Authoritative Price, Fitment & Explicit Cart-Required Product Check (`P8-DEC-03`)*: Calls `automotive-product` (`POST /catalog/prices:batch` & required-product/fitment validation). If any service has `requires_store_materials = TRUE`, verifies `appointment_selection.mode = 'SCHEDULE_NOW'` (`SCHEDULE_LATER` rejected with `422 APPOINTMENT_REQUIRED_FOR_PARTS_SERVICE`), verifies the cart **already contains** the required compatible physical products in sufficient quantities (never auto-inserting or charging unpurchased supplies; missing/insufficient products reject with `422 REQUIRED_PRODUCT_MISSING_IN_CART` identifying the affected service), records `order_service_product_allocations` (preventing double-counting), and checks `approved_total_cents` (`409 CHECKOUT_VALIDATION_FAILED` on price/status mismatch, releasing Redis lock).
   4. *Persist `checkout_attempt` & `orders`*: Inserts `checkout_attempt` (`expires_at = clock_timestamp() + INTERVAL '10 minutes'`, `locked_keys`, `checkout_fencing_token`), `orders`, `order_items`, and `checkout_saga_instance` (`idx_uk_active_checkout_customer` prevents concurrent checkouts).
   5. *Atomic Single-Store Stock Hold*: Calls `automotive-product` `POST /inventory/reservations` (`store_id`, deduplicated physical + service-material lines, `expires_at`). On failure, marks `checkout_attempt = FAILED` and unlocks Redis.
   6. *Atomic Bay + Appointment Hold (Merged `store-management` :8098)*: When appointment scheduling is required, calls `store-management` `POST /bays/reservations` passing the **same** `expires_at`. If bay hold fails (`409 BAY_SLOT_UNAVAILABLE`), **compensates** `DELETE /inventory/reservations/{groupId}` on `automotive-product`, marks `checkout_attempt = FAILED`, unlocks Redis, and returns `409`.
@@ -261,77 +264,53 @@ automotive-operations (Port 8091)
 - **HTTP Route**: `GET /api/v1/automotive/operations/orders/customer/{id}` (Visibility: CUSTOMER)
 - **Summary**: Paginated order history for customer account portal. | SLO: < 40 ms.
 
-#### ACT-OPS-015: Issue Customer Pickup Handover PIN
+#### ACT-OPS-015: Issue Customer Pickup Handover PIN (`CHK-21`, `P8-DEC-06`)
 
-- **HTTP Route**: `POST /api/v1/automotive/operations/orders/{id}/pickup-pin` (Visibility: INTERNAL)
-- **Summary**: Generates cryptographically secure 6-digit PIN; stores SHA-256 hash. | SLO: < 50 ms.
+- **HTTP Route**: `POST /api/v1/automotive/operations/orders/{id}/pickup-pin` (Visibility: INTERNAL / CUSTOMER)
+- **Summary**: Generates 6-digit PIN, stores keyed HMAC-SHA256 (`pin_hmac` + `pin_salt`) in `order_pickup_handovers` with 15m TTL, max 5 attempts, and unique `handover_operation_id`. | SLO: < 50 ms.
 
-#### ACT-OPS-016: Verify In-Store Pickup Handover PIN
+#### ACT-OPS-016: Verify In-Store Pickup Handover PIN (`CHK-22`, `P8-DEC-06`)
 
 - **HTTP Route**: `POST /api/v1/automotive/operations/fulfillment/verify-pin` (Visibility: STAFF)
-- **Summary**: Counter worker enters PIN; on match, triggers `ACT-PRD-031` stock handover. | SLO: < 55 ms.
+- **Summary**: Rate-limited; **TX1** verifies `pin_hmac` and atomically persists `order_pickup_handovers` (`ACTIVE -> FULFILLMENT_PENDING`, `used_at = clock_timestamp()`); calls `ACT-PRD-031` with `handover_operation_id`; **TX2** marks `FULFILLED` (or `FULFILLMENT_UNCERTAIN` on timeout for reconciliation with the exact same `handover_operation_id` so stock is never deducted twice). | SLO: < 55 ms.
 
 #### ACT-OPS-020: Initiate Walk-In Work Order
 
 - **HTTP Route**: `POST /api/v1/automotive/operations/orders/walk-in` (Visibility: STAFF)
-- **Summary**: Opens an in-store commercial work ticket for drive-in customers without online orders. | SLO: < 75 ms.
+- **Summary**: Opens an in-store `work_orders` + `work_order_services` visit for drive-in customers without online orders. | SLO: < 75 ms.
 
 ---
 
-### 3.3 Module 3: Work Order & Workshop Execution Module
+### 3.3 Module 3: Work Order & Workshop Execution Module (`P8-DEC-01`–`P8-DEC-08`)
 
-#### ACT-OPS-010: Create Work Order Ticket
+#### ACT-OPS-010: Create Work Order Visit (`CHK-23`, `P8-DEC-01`)
 
-- **HTTP Route**: `POST /api/v1/automotive/operations/work-orders` (Visibility: STAFF / SAGA)
-- **Summary**: Creates work order ticket bound to visit, vehicle VIN, and service tasks. | SLO: < 80 ms.
+- **HTTP Route**: `POST /api/v1/automotive/operations/work-orders` (Visibility: STAFF / INTERNAL)
+- **Summary**: Idempotently creates `work_orders` (`UNIQUE (appointment_id)` / `visit_id`) and 1 `work_order_services` (`PENDING`) per purchased service unit (`UNIQUE (entitlement_id)`). | SLO: < 80 ms.
 
-#### ACT-OPS-011: Assign Technician to Work Order
+#### ACT-OPS-011: Assign / Reassign One Employee to Work-Order Service (`P8-DEC-07`)
 
-- **HTTP Route**: `POST /api/v1/automotive/operations/work-orders/{id}/assign` (Visibility: STAFF)
-- **Summary**: Binds certified technician to work order and bay schedule. | SLO: < 45 ms.
+- **HTTP Route**: `POST /api/v1/automotive/operations/work-orders/{id}/services/{serviceId}/assign` (Visibility: MANAGER)
+- **Summary**: Store-scoped manager assigns or reassigns `employee_id` on `work_order_services` (`version`-checked; no employee calendar/auto-scheduling). | SLO: < 45 ms.
 
-#### ACT-OPS-012: Update Work Order Task Status & Checklist
+#### ACT-OPS-012: Start Assigned Work-Order Service (`P8-DEC-02`, `P8-DEC-07`)
 
-- **HTTP Route**: `PATCH /api/v1/automotive/operations/work-orders/{id}/tasks/{taskId}` (Visibility: STAFF)
-- **Request Body**: `{ "status": "COMPLETED", "notes": "Torqued lugs to 100 ft-lb." }`
-- **Summary**: Updates task status with optimistic locking. | SLO: < 50 ms.
+- **HTTP Route**: `POST /api/v1/automotive/operations/work-orders/{id}/services/{serviceId}/start` (Visibility: EMPLOYEE)
+- **Summary**: Acquires locks in canonical order (`work_orders FOR UPDATE` $\to$ `work_order_services FOR UPDATE` $\to$ `service_entitlements FOR UPDATE`), transitions `work_order_services` `PENDING -> IN_PROGRESS` (and `service_entitlements` `SCHEDULED -> IN_PROGRESS`), and recomputes parent `work_orders.status` while holding the parent lock. No pause/block actions in V1. | SLO: < 50 ms.
 
-#### ACT-OPS-013: Log Vehicle Inspection Findings
+#### ACT-OPS-013: View Work Order & Service Progress (`P8-DEC-07`)
 
-- **HTTP Route**: `POST /api/v1/automotive/operations/work-orders/{id}/inspection` (Visibility: STAFF)
-- **Summary**: Records tire tread depth, brake thickness, and suspension findings. | SLO: < 60 ms.
+- **HTTP Route**: `GET /api/v1/automotive/operations/work-orders/{id}` (Visibility: CUSTOMER / EMPLOYEE / MANAGER)
+- **Summary**: Store-scoped read of `work_orders` and `work_order_services` (customers view progress only; employees view assigned services; managers view store work orders). | SLO: < 40 ms.
 
-#### ACT-OPS-014: Complete Work Order & Record Consumed Materials
+#### ACT-OPS-014: Complete Work-Order Service & Redeem Entitlement Locally (`P8-DEC-04`, `P8-DEC-08`)
 
-- **HTTP Route**: `POST /api/v1/automotive/operations/work-orders/{id}/complete` (Visibility: STAFF)
-- **Summary**: Finalizes visit; deducts installed tires/parts via `ACT-PRD-031`. | SLO: < 90 ms.
+- **HTTP Route**: `POST /api/v1/automotive/operations/work-orders/{id}/services/{serviceId}/complete` (Visibility: EMPLOYEE)
+- **Summary**: In one local PostgreSQL TX, acquires locks in canonical parent-first order (`work_orders FOR UPDATE` $\to$ `work_order_services FOR UPDATE` $\to$ `service_entitlements FOR UPDATE`), replays idempotently if `completion_operation_id` matches, transitions `work_order_services` `IN_PROGRESS -> COMPLETED`, redeems `service_entitlements` (`REDEEMED`, `redeemed_at IS NULL` guard), recomputes parent `work_orders.status` while holding `work_orders FOR UPDATE`, and emits `WorkOrderServiceCompletedEvent` (plus `WorkOrderCompletedEvent` when all services complete, triggering `store-management` `IN_SERVICE -> COMPLETED`). | SLO: < 90 ms.
 
-#### ACT-OPS-021: Generate Supplemental Repair Quote
+#### ACT-OPS-021 & ACT-OPS-022: Supplemental Repair Quotes (`DEFERRED_BY_OWNER_V1`)
 
-- **HTTP Route**: `POST /api/v1/automotive/operations/work-orders/{id}/quotes` (Visibility: STAFF)
-- **Request Body**:
-  ```json
-  {
-    "work_order_id": "wo-1122-3344",
-    "items": [
-      {
-        "item_id": "srv-brake-pad-repl",
-        "description": "Front Brake Pad Replacement",
-        "labor_cents": 8500,
-        "parts_cents": 6500
-      }
-    ]
-  }
-  ```
-- **Response**: `201 Created` with `revision_number = 2`, `status = 'PENDING_CUSTOMER_APPROVAL'`.
-- **Summary**: Creates versioned quote for additional repairs; dispatches SMS link. | SLO: < 90 ms.
-
-#### ACT-OPS-022: Customer Approves Quote Revision
-
-- **HTTP Route**: `POST /api/v1/automotive/operations/work-orders/{id}/quotes/{quoteId}/approve` (Visibility: CUSTOMER)
-- **Request Body**: `{ "approval_token": "sec_tok_8899aabb", "signature_name": "Phu Nguyen" }`
-- **Response**: `200 OK` (Tasks unlocked in work order).
-- **Summary**: Explicit digital authorization; appends tasks to work order. | SLO: < 70 ms.
+- **Status**: **`DEFERRED_BY_OWNER_V1`** (`P8-DEC-01`, `P8-DEC-02`, `CHK-25`). Activity IDs preserved; supplemental repair quote billing and `work_order_tasks` are excluded from V1 simplified workshop execution.
 
 ---
 
@@ -363,6 +342,31 @@ automotive-operations (Port 8091)
    - `automotive-product`: Local TXs for atomic stock-group hold, allocation confirmation, release/compensation, and store-supplied service materials.
    - `store-management`: Local TXs for atomic bay + appointment hold, GiST exclusion, confirmation, cancellation, and expiration.
    - **Crash Gaps Closed By**: Pre-call `operation_id` persistence + `CheckoutSagaRecoveryJob` + `PaymentReconciliationWorker` + Stripe `Idempotency-Key` (>=24h).
+
+---
+
+### 3.5 Part 8 Worked Scenarios (`P8-DEC-01`–`P8-DEC-08`, 20 Operational Cases)
+
+1. **4 Tires + `INSTALL_4_WHEELS`**: Cart contains 4 compatible tires (`P_TIRE`) + 1 `INSTALL_4_WHEELS` for selected store/vehicle; `order_service_product_allocations` binds 4 units (`INSTALLATION_HANDOFF`), reserves 4 tires once, creates 1 `work_orders` + 1 `work_order_services`.
+2. **Installation Service Without 4 Tires**: Cart has `INSTALL_4_WHEELS` without 4 tires; frontend warns immediately and `POST /checkout/sessions` rejects with `422 REQUIRED_PRODUCT_MISSING_IN_CART` (never auto-adds tires).
+3. **Remove 2 Tires While Service Remains**: Reducing `P_TIRE` from 4 to 2 flags `INSTALL_4_WHEELS` as missing 2 required tires and blocks checkout until corrected.
+4. **Multiple Services Requiring Overlapping Quantities**: Two services each requiring 4 tires must be backed by 8 purchased tires; `order_service_product_allocations` prevents counting the same 4 tires twice.
+5. **Physical-Only Order (No Appointment)**: Buys 4 tires with no services; no vehicle required, no `work_orders` or `service_appointments` created.
+6. **Product-Only Customer Pickup (`CHK-21`, `CHK-22`)**: Staff verifies HMAC-SHA256 PIN in `order_pickup_handovers` (`CONSUMED`), triggering `ACT-PRD-031` with `handover_operation_id` to decrement `quantity_allocated` and `quantity_on_hand`.
+7. **Partial Physical Pickup**: Customer picks up 2 of 4 tires; `order_items.fulfilled_quantity = 2`, order becomes `PARTIALLY_FULFILLED`, 2 units remain `ALLOCATED`.
+8. **Mixed Purchase (Installed + Take-Home)**: 4 tires bound via `order_service_product_allocations` (`INSTALLATION_HANDOFF`) + 2 wiper blades for pickup; fulfilled independently without double-deduction.
+9. **3 Services, 3 Assigned Employees**: 1 `work_orders` row with 3 `work_order_services` rows (`employee_id = E1, E2, E3`); each employee starts/completes their own service independently.
+10. **1 Employee Assigned Sequentially**: Manager assigns `E1` to all 3 `work_order_services` rows; `E1` executes them sequentially.
+11. **Manager Reassigns Employee Before Start**: Manager updates `work_order_services.employee_id = E2` (`status = 'PENDING'`, `version`-checked) before `E1` starts.
+12. **Two Employees Attempt Same Service Completion**: Only the currently assigned `employee_id` matching `WHERE id = :id AND employee_id = :caller AND status = 'IN_PROGRESS' AND version = :v` succeeds (`403`/`409` for any other user).
+13. **Service Completion Retried**: Retry with same `completion_operation_id` / `expected_version` sees `status = 'COMPLETED'` and `redeemed_at IS NOT NULL`, replaying `200 OK` without double-redeeming.
+14. **Physical Fulfillment Succeeds, Response Lost**: `ACT-PRD-031` committed `inventory_operation` for `handover_operation_id`; retry replays stored success without decrementing stock a second time.
+15. **Service Completion Succeeds, Appointment Event Delayed**: `work_order_services` = `COMPLETED`, `service_entitlements` = `REDEEMED`, `work_orders` = `COMPLETED` locally; `TransactionalOutboxRelay` delivers `WorkOrderCompletedEvent` to `store-management` (`IN_SERVICE -> COMPLETED` idempotently).
+16. **Partial Service Completion**: 1 of 3 services `COMPLETED` (`service_entitlements = REDEEMED`), 2 `PENDING`; parent `work_orders.status = 'PARTIALLY_COMPLETED'`, appointment stays `IN_SERVICE`.
+17. **Appointment Rescheduled Before Work Starts**: `store-management` reschedules atomically (`P7-DEC-04`); allocated physical parts stay allocated, no duplicate `work_orders` created.
+18. **Appointment Cancelled With Unused Paid Services**: Pre-check-in cancel transitions unstarted `work_orders` to `CANCELLED`, restores `service_entitlements` to `AVAILABLE`, and preserves allocated physical parts until commercial cancel/refund.
+19. **Attempted Double Fulfillment of Physical Products**: Duplicate `ACT-PRD-031` with same `operation_id` replays idempotently; second distinct `operation_id` fails `allocated - fulfilled >= qty` (`409`).
+20. **Attempted Double Redemption of Same Entitlement**: `WHERE status IN ('SCHEDULED', 'IN_PROGRESS') AND redeemed_at IS NULL` updates `0` rows on second attempt (`409 ENTITLEMENT_ALREADY_REDEEMED`).
 
 ## 4. Background Operations & Daemons
 

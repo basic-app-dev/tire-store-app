@@ -171,17 +171,20 @@ CREATE TABLE automotive_product.service (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Store-supplied service materials only (P5-DEC-07; CUSTOMER_SUPPLIED_ALLOWED retired in V1)
+-- Required purchasable products per service (P5-DEC-07 amended by P8-DEC-03: required products MUST be explicitly in cart before checkout;
+-- implicit store-supplied charging/auto-insertion and technician consumption ledgers are retired in V1)
 CREATE TABLE automotive_product.service_material_requirement (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     service_id UUID NOT NULL REFERENCES automotive_product.service(id) ON DELETE RESTRICT,
-    requirement_role VARCHAR(64) NOT NULL, -- e.g. MOTOR_OIL, OIL_FILTER, BRAKE_PAD_SET, VALVE_STEM
+    requirement_role VARCHAR(64) NOT NULL, -- e.g. TIRE_UNIT, MOTOR_OIL, OIL_FILTER, BRAKE_PAD_SET
     material_resolution_mode VARCHAR(32) NOT NULL CHECK (material_resolution_mode IN ('FIXED_PRODUCT', 'VEHICLE_FITMENT_CATEGORY')),
     fixed_physical_product_id UUID NULL REFERENCES automotive_product.physical_product(id) ON DELETE RESTRICT,
     required_category_code VARCHAR(32) NULL REFERENCES automotive_product.product_category(code) ON DELETE RESTRICT,
     quantity INTEGER NOT NULL CHECK (quantity > 0),
-    pricing_mode VARCHAR(32) NOT NULL CHECK (pricing_mode IN ('INCLUDED_IN_SERVICE_PRICE', 'SEPARATELY_CHARGED')),
+    -- Historical column retained as EXPLICIT_CART_PRODUCT in V1 per P8-DEC-03 (services needing unpurchasable supplies are unsupported in V1)
+    pricing_mode VARCHAR(32) NOT NULL DEFAULT 'EXPLICIT_CART_PRODUCT' CHECK (pricing_mode IN ('EXPLICIT_CART_PRODUCT', 'INCLUDED_IN_SERVICE_PRICE', 'SEPARATELY_CHARGED')),
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    CONSTRAINT chk_active_v1_explicit_cart CHECK (NOT is_active OR pricing_mode = 'EXPLICIT_CART_PRODUCT'),
     CONSTRAINT chk_material_resolution CHECK (
         (material_resolution_mode = 'FIXED_PRODUCT' AND fixed_physical_product_id IS NOT NULL AND required_category_code IS NULL)
         OR (material_resolution_mode = 'VEHICLE_FITMENT_CATEGORY' AND required_category_code IS NOT NULL AND fixed_physical_product_id IS NULL)

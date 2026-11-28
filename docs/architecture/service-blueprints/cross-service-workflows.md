@@ -123,20 +123,17 @@ sequenceDiagram
   4. `automotive-operations` transitions `service_entitlements` to `SCHEDULED` (`REDEEMED` occurs **only** after Part 8 task completion). On timeout, `EntitlementSchedulingReconciliationJob` queries `store-management` by `operation_id` before releasing any claim.
 - **Activities Involved**: `ACT-APT-010`, `ACT-STR-007`, `ACT-STR-008`, `ACT-OPS-004`, `ACT-NOT-003`.
 
-### WF-08: Workshop Execution, Inspection & Supplemental Quote Approval
-- **Trigger**: Vehicle arrives at shop; technician conducts inspection and discovers worn brake pads during tire mounting.
-- **Participating Services**: `automotive-operations` (:8091), `notification` (:8095).
+### WF-08: Simplified Workshop Execution & Local Entitlement Redemption (`P8-DEC-01`–`P8-DEC-08`)
+- **Trigger**: Vehicle arrives at shop; staff checks in appointment (`BOOKED -> CHECKED_IN`) and opens `work_orders` + `work_order_services` (`work_order_tasks` retired; `ACT-OPS-021`/`022` supplemental quotes `DEFERRED_BY_OWNER_V1`).
+- **Participating Services**: `store-management` (:8098), `automotive-operations` (:8091), `automotive-product` (:8092), `notification` (:8095).
 - **Sequence**:
-  1. Shop worker opens Work Order (`GET /api/v1/automotive/operations/work-orders/{id}`).
-  2. Technician checks in vehicle; changes status to `IN_PROGRESS`.
-  3. Technician logs inspection finding: "Front brake pads at 2mm".
-  4. Service advisor drafts supplemental quote (`ACT-OPS-021`): `POST /work-orders/{id}/quotes` with parts and labor items.
-  5. Quote created with `revision_number = 2`, `status = 'PENDING_CUSTOMER_APPROVAL'`.
-  6. `notification` dispatches SMS with deep link to customer.
-  7. Customer reviews itemized quote on mobile web; clicks "Approve Supplemental Work" (`ACT-OPS-022`).
-  8. Work Order unlocks brake service task for technician.
-  9. Technician completes tasks, logs consumed parts, and closes Work Order (`ACT-OPS-014`).
-- **Activities Involved**: `ACT-OPS-011`, `ACT-OPS-012`, `ACT-OPS-021`, `ACT-OPS-022`, `ACT-OPS-014`, `ACT-NOT-003`.
+  1. Staff checks in vehicle (`store-management`); `automotive-operations` creates 1 `work_orders` (`UNIQUE (appointment_id)`) and 1 `work_order_services` (`PENDING`) per purchased service unit (`UNIQUE (entitlement_id)`).
+  2. Store manager assigns one `employee_id` per `work_order_services` row (`ACT-OPS-011`).
+  3. Assigned employee starts service (`PENDING -> IN_PROGRESS`, `ACT-OPS-012`); parent `work_orders.status` derives `IN_PROGRESS`.
+  4. For installation-bound physical products (`order_service_product_allocations`), physical fulfillment is acknowledged once via `ACT-PRD-031` (no duplicate deduction, no damaged-part/quarantine workflow per `P8-DEC-05`).
+  5. Assigned employee completes service (`ACT-OPS-014`): in **one local `automotive-operations` TX**, `work_order_services` $\to$ `COMPLETED`, `service_entitlements` $\to$ `REDEEMED`, and parent `work_orders.status` recomputes (`PARTIALLY_COMPLETED` or `COMPLETED`).
+  6. When `work_orders.status = 'COMPLETED'`, `WorkOrderCompletedEvent` triggers `store-management` to transition `service_appointments` (`IN_SERVICE -> COMPLETED`) idempotently.
+- **Activities Involved**: `ACT-APT-007`, `ACT-OPS-010`, `ACT-OPS-011`, `ACT-OPS-012`, `ACT-OPS-014`, `ACT-PRD-031`, `ACT-NOT-003`.
 
 ---
 

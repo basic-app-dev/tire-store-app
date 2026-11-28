@@ -168,7 +168,7 @@ Stock Hold Lifecycle (Group & Line):
        ]
      }
      ```
-   - _Pricing vs. Scheduling Boundary_: `automotive-product` owns USD prices and store-supplied material requirements (`service_material_requirement`); `store-management` owns store service offerings, bay scheduling, and appointments (`P5-DEC-01`, `P5-DEC-05`, `P5-DEC-07`).
+   - _Pricing vs. Scheduling Boundary_: `automotive-product` owns USD prices and explicit cart-required product rules (`service_material_requirement`, amended by `P8-DEC-03` so required products must be in the cart before checkout); `store-management` owns store service offerings, bay scheduling, and appointments (`P5-DEC-01`, `P5-DEC-05`).
 4. **Category-Aware Fitment Check (`ACT-PRD-004`)**:
    - `POST /api/v1/automotive/products/fitment/validate` checks `vehicle_configuration` + active category-specific evidence (`tire_fitment_evidence` checks dimension + `load_index >= min_load_index` + ordered `speed_rating` rank comparison where `H > T` + `FRONT`/`REAR`/`ALL` staggered axle rules; wiper/wheel/brake check their respective rules). The compatibility `result` enum strictly has **exactly three values**: `COMPATIBLE`, `INCOMPATIBLE`, or `UNKNOWN` (missing or conflicting evidence returns `result: "UNKNOWN"`, never silently `COMPATIBLE`; failed spec checks return `result: "INCOMPATIBLE"`):
      ```json

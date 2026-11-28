@@ -14,12 +14,12 @@
 ```mermaid
 erDiagram
     ORDER_RECORD ||--|{ ORDER_LINE_ITEM : contains
+    ORDER_RECORD ||--o{ ORDER_SERVICE_PRODUCT_ALLOCATION : associates
+    ORDER_RECORD ||--o{ ORDER_PICKUP_HANDOVER : authorizes
     ORDER_RECORD ||--o| CHECKOUT_SAGA_INSTANCE : orchestrates
     CHECKOUT_SAGA_INSTANCE ||--|{ CHECKOUT_SAGA_STEP : tracks
     ORDER_RECORD ||--o{ WORK_ORDER : initiates
-    WORK_ORDER ||--|{ WORK_ORDER_TASK : includes
-    WORK_ORDER ||--o{ SUPPLEMENTAL_QUOTE : generates
-    SUPPLEMENTAL_QUOTE ||--|{ QUOTE_LINE_ITEM : contains
+    WORK_ORDER ||--|{ WORK_ORDER_SERVICE : includes
     ORDER_RECORD ||--|| PAYMENT_RECORD : charges
     ORDER_RECORD ||--o| ORDER_INVOICE : bills
     PAYMENT_RECORD ||--o{ PAYMENT_OPERATION : executes
@@ -171,8 +171,8 @@ CREATE TABLE automotive_operations.order_items (
     service_code VARCHAR(64) NULL,
     description VARCHAR(255) NOT NULL,
     material_plan_type VARCHAR(36) NOT NULL DEFAULT 'NONE' CHECK (material_plan_type IN (
-        'NONE', 'INCLUDED_IN_SERVICE_PRICE', 'SEPARATELY_CHARGED_MATERIAL', 'CUSTOMER_PURCHASED_FOR_SERVICE'
-    )),
+        'NONE', 'CUSTOMER_PURCHASED_FOR_SERVICE', 'INCLUDED_IN_SERVICE_PRICE', 'SEPARATELY_CHARGED_MATERIAL'
+    )), -- Active V1 uses NONE or CUSTOMER_PURCHASED_FOR_SERVICE only (P8-DEC-03)
     parent_service_order_item_id UUID NULL REFERENCES automotive_operations.order_items(id) ON DELETE RESTRICT,
     quantity INTEGER NOT NULL CHECK (quantity > 0),
     fulfilled_quantity INTEGER NOT NULL DEFAULT 0 CHECK (fulfilled_quantity >= 0),
@@ -184,6 +184,7 @@ CREATE TABLE automotive_operations.order_items (
     tax_cents INTEGER NOT NULL DEFAULT 0 CHECK (tax_cents >= 0),
     total_price_cents INTEGER NOT NULL CHECK (total_price_cents >= 0),
     booking_status VARCHAR(32) NOT NULL DEFAULT 'NOT_APPLICABLE',
+    CONSTRAINT uq_order_item_id_order UNIQUE (id, order_id),
     CONSTRAINT chk_order_item_fulfillment_bounds CHECK (
         fulfilled_quantity + cancelled_quantity <= quantity
         AND delivered_quantity <= shipped_quantity
@@ -218,7 +219,7 @@ CREATE TABLE automotive_operations.service_entitlements (
     lease_expires_at TIMESTAMPTZ NULL,
     current_appointment_id UUID NULL,
     scheduled_operation_id UUID NULL,
-    work_order_task_id UUID NULL,
+    work_order_service_id UUID NULL, -- FK fk_entitlement_wo_service added after work_order_services is created (§2.4)
     expires_at TIMESTAMPTZ NULL, -- NULL in V1: no automatic expiration of paid unused entitlements (P7-DEC-02)
     issued_at TIMESTAMPTZ NULL,
     redeemed_at TIMESTAMPTZ NULL,
@@ -233,7 +234,7 @@ CREATE TABLE automotive_operations.service_entitlements (
         'IN_PROGRESS', 'REDEEMED', 'CANCELLED', 'RECOVERY_REQUIRED'
     )),
     CONSTRAINT chk_entitlement_redeemed_once CHECK (
-        status <> 'REDEEMED' OR (redeemed_at IS NOT NULL AND work_order_task_id IS NOT NULL)
+        status <> 'REDEEMED' OR (redeemed_at IS NOT NULL AND work_order_service_id IS NOT NULL)
     )
 );
 
@@ -456,65 +457,97 @@ CREATE TABLE automotive_operations.payment_refunds (
 CREATE INDEX idx_refunds_order ON automotive_operations.payment_refunds (order_id, created_at DESC);
 ```
 
-### 2.4 Table: `work_orders` & `work_order_tasks`
+### 2.4 Tables: `work_orders`, `work_order_services`, `order_service_product_allocations` & `order_pickup_handovers` (`P8-DEC-01`–`P8-DEC-08`)
+
+> **Simplified V1 Workshop Model (`P8-DEC-01`, `P8-DEC-02`, `P8-DEC-05`)**: Exactly **two** work-order execution tables (`work_orders` and `work_order_services`) exist in V1. `work_order_tasks` is **retired**. Supplemental repair quote billing (`supplemental_quotes`, `ACT-OPS-021`/`022`, `CHK-25`) and damaged-part/quarantine workflows are **`DEFERRED_BY_OWNER_V1`**.
 
 ```sql
+-- Lightweight checkout/order association of purchased physical quantities to required services (P8-DEC-03, P8-DEC-06)
+-- Composite FKs guarantee service and product lines belong to the exact same order_id.
+CREATE TABLE automotive_operations.order_service_product_allocations (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    order_id UUID NOT NULL REFERENCES automotive_operations.orders(id) ON DELETE RESTRICT,
+    service_order_item_id UUID NOT NULL,
+    product_order_item_id UUID NOT NULL,
+    allocated_quantity INTEGER NOT NULL CHECK (allocated_quantity > 0),
+    fulfillment_mode VARCHAR(32) NOT NULL DEFAULT 'INSTALLATION_HANDOFF' CHECK (fulfillment_mode IN ('INSTALLATION_HANDOFF')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_service_product_alloc UNIQUE (service_order_item_id, product_order_item_id),
+    CONSTRAINT fk_alloc_service_item FOREIGN KEY (service_order_item_id, order_id)
+        REFERENCES automotive_operations.order_items(id, order_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_alloc_product_item FOREIGN KEY (product_order_item_id, order_id)
+        REFERENCES automotive_operations.order_items(id, order_id) ON DELETE RESTRICT
+);
+
+-- Crash-recoverable one-time pickup handover PIN authorization (CHK-21, CHK-22, P8-DEC-06)
+CREATE TABLE automotive_operations.order_pickup_handovers (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    order_id UUID NOT NULL REFERENCES automotive_operations.orders(id) ON DELETE RESTRICT,
+    pin_hmac CHAR(64) NOT NULL, -- Keyed HMAC-SHA256(server_secret, order_id || ':' || salt || ':' || pin)
+    pin_salt VARCHAR(32) NOT NULL,
+    attempt_count SMALLINT NOT NULL DEFAULT 0 CHECK (attempt_count >= 0 AND attempt_count <= 5),
+    expires_at TIMESTAMPTZ NOT NULL, -- Short-lived 15m TTL
+    used_at TIMESTAMPTZ NULL,
+    handover_operation_id UUID NOT NULL UNIQUE, -- Passed to ACT-PRD-031 for idempotent stock deduction
+    status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN (
+        'ACTIVE', 'FULFILLMENT_PENDING', 'FULFILLED', 'FULFILLMENT_UNCERTAIN', 'EXPIRED', 'LOCKED'
+    )),
+    fulfilled_at TIMESTAMPTZ NULL,
+    reconciled_at TIMESTAMPTZ NULL,
+    last_error TEXT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- One work order per vehicle visit (CHK-23, P8-DEC-01, P8-DEC-04)
 CREATE TABLE automotive_operations.work_orders (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     ticket_number VARCHAR(32) NOT NULL UNIQUE,
-    order_id UUID NULL REFERENCES automotive_operations.orders(id),
-    appointment_id UUID NULL,
+    visit_id UUID NOT NULL UNIQUE,      -- Stable visit identity (appointment_id or walk-in UUID)
+    order_id UUID NULL REFERENCES automotive_operations.orders(id) ON DELETE RESTRICT,
+    appointment_id UUID NULL UNIQUE,   -- Enforces at most 1 work order per appointment (CHK-23)
     store_id UUID NOT NULL,
-    vehicle_vin CHAR(17) NOT NULL,
-    status VARCHAR(32) NOT NULL,
-    assigned_technician_id UUID NULL,
-    customer_notes TEXT NULL,
-    inspection_findings JSONB NULL,
+    customer_id UUID NOT NULL,
+    vehicle_snapshot JSONB NOT NULL CHECK (jsonb_typeof(vehicle_snapshot) = 'object'),
+    status VARCHAR(32) NOT NULL DEFAULT 'PENDING', -- Derived strictly from child work_order_services
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    completed_at TIMESTAMPTZ NULL,
     version INTEGER NOT NULL DEFAULT 1,
     CONSTRAINT chk_work_order_status CHECK (status IN (
-        'CREATED', 'VEHICLE_CHECKED_IN', 'IN_PROGRESS',
-        'PENDING_QUOTE_APPROVAL', 'QUOTE_APPROVED', 'COMPLETED', 'CANCELLED'
+        'PENDING', 'IN_PROGRESS', 'PARTIALLY_COMPLETED', 'COMPLETED', 'CANCELLED'
     ))
 );
 
 CREATE INDEX idx_work_orders_store_status ON automotive_operations.work_orders (store_id, status);
-CREATE INDEX idx_work_orders_vin ON automotive_operations.work_orders (vehicle_vin);
 
-CREATE TABLE automotive_operations.work_order_tasks (
+-- One row per purchased service unit; at most 1 currently assigned employee (P8-DEC-01, P8-DEC-02, CHK-24)
+CREATE TABLE automotive_operations.work_order_services (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    work_order_id UUID NOT NULL REFERENCES automotive_operations.work_orders(id) ON DELETE CASCADE,
-    service_item_id UUID NOT NULL,
-    task_name VARCHAR(128) NOT NULL,
-    status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
-    sequence INTEGER NOT NULL DEFAULT 1,
-    technician_notes TEXT NULL,
+    work_order_id UUID NOT NULL REFERENCES automotive_operations.work_orders(id) ON DELETE RESTRICT,
+    order_item_id UUID NULL REFERENCES automotive_operations.order_items(id) ON DELETE RESTRICT,
+    entitlement_id UUID NULL UNIQUE REFERENCES automotive_operations.service_entitlements(id) ON DELETE RESTRICT,
+    service_id UUID NOT NULL,
+    service_code VARCHAR(64) NOT NULL,
+    employee_id UUID NULL, -- At most 1 currently assigned employee; NULL until manager assigns
+    status VARCHAR(24) NOT NULL DEFAULT 'PENDING',
+    started_at TIMESTAMPTZ NULL,
     completed_at TIMESTAMPTZ NULL,
-    CONSTRAINT chk_task_status CHECK (status IN ('PENDING', 'IN_PROGRESS', 'COMPLETED', 'BLOCKED', 'CANCELLED'))
-);
-```
-
-### 2.5 Table: `supplemental_quotes`
-
-```sql
-CREATE TABLE automotive_operations.supplemental_quotes (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    work_order_id UUID NOT NULL REFERENCES automotive_operations.work_orders(id) ON DELETE CASCADE,
-    revision_number INTEGER NOT NULL DEFAULT 1,
-    status VARCHAR(32) NOT NULL DEFAULT 'PENDING_CUSTOMER_APPROVAL',
-    additional_labor_cents INTEGER NOT NULL DEFAULT 0,
-    additional_parts_cents INTEGER NOT NULL DEFAULT 0,
-    total_cents INTEGER NOT NULL CHECK (total_cents >= 0),
-    items JSONB NOT NULL,
-    approval_token VARCHAR(128) NOT NULL UNIQUE,
-    approved_at TIMESTAMPTZ NULL,
-    approved_by VARCHAR(128) NULL,
+    completion_operation_id UUID NULL UNIQUE,
+    version INTEGER NOT NULL DEFAULT 1, -- Optimistic/guarded concurrency per service (CHK-24)
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    CONSTRAINT chk_quote_status CHECK (status IN ('PENDING_CUSTOMER_APPROVAL', 'APPROVED', 'REJECTED', 'SUPERSEDED'))
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_wo_service_status CHECK (status IN ('PENDING', 'IN_PROGRESS', 'COMPLETED')),
+    CONSTRAINT chk_wo_service_employee_req CHECK (status = 'PENDING' OR employee_id IS NOT NULL)
 );
 
-CREATE UNIQUE INDEX idx_work_order_quote_rev ON automotive_operations.supplemental_quotes (work_order_id, revision_number);
+CREATE INDEX idx_wo_services_wo ON automotive_operations.work_order_services (work_order_id, status);
+CREATE INDEX idx_wo_services_emp ON automotive_operations.work_order_services (employee_id, status) WHERE employee_id IS NOT NULL;
+
+-- Deferred FK added after work_order_services exists (resolves circular dependency with service_entitlements)
+ALTER TABLE automotive_operations.service_entitlements
+    ADD CONSTRAINT fk_entitlement_wo_service
+    FOREIGN KEY (work_order_service_id)
+    REFERENCES automotive_operations.work_order_services(id) ON DELETE RESTRICT;
 ```
 
 ---
@@ -586,8 +619,99 @@ CREATE UNIQUE INDEX idx_work_order_quote_rev ON automotive_operations.supplement
 
 1. **Single-Store Unified Checkout Initiation (`ACT-OPS-002`, `P5-DEC-02`, `P5-DEC-03`, `P5-DEC-08`)**:
    `BEGIN` → Insert `checkout_attempt` (`store_id`, `selected_vehicle_snapshot`, `expires_at = clock_timestamp() + INTERVAL '10 minutes'`, `locked_keys`, `checkout_fencing_token`) → Insert `orders` (`store_id`, `PENDING_PAYMENT`) → Insert `order_items` (`store_id`) → Insert `checkout_saga_instance` → `COMMIT`. Authoritative price/material/fitment validation (`automotive-product`), single-store stock hold (`POST /inventory/reservations`), and atomic bay+appointment hold (`store-management` `POST /bays/reservations` passing the same `expires_at`) occur over HTTP **outside** this SQL transaction; any failure compensates acquired holds and transitions `checkout_attempt` to `FAILED`.
-2. **Supplemental Quote Approval (`ACT-OPS-022`)**:
-   `BEGIN` → `SELECT * FROM supplemental_quotes WHERE id = :id FOR UPDATE` → Update quote status to `APPROVED` → Insert new `work_order_tasks` for authorized labor/parts → Insert `outbox_event` → `COMMIT`.
+2. **Atomic Work-Order Service Completion, Entitlement Redemption & Parent Status Derivation (`P8-DEC-04`, `P8-DEC-08`)**:
+   - **Mandatory Parent-First Lock Order**: Every parent-status-changing transaction (`ACT-OPS-012` start, `ACT-OPS-014` complete, pre-work cancel) **must** acquire locks in the exact order: **`work_orders` (`FOR UPDATE`) $\to$ `work_order_services` (`FOR UPDATE`) $\to$ `service_entitlements` (`FOR UPDATE`)**. This serializes concurrent service transitions on the same visit, prevents deadlocks, and ensures parent status derivation under `READ COMMITTED` always sees all prior committed child states.
+   ```sql
+   BEGIN;
+   -- 1. Lock parent work_orders FIRST to serialize concurrent child transitions on the same visit
+   SELECT id, status, version
+   FROM automotive_operations.work_orders
+   WHERE id = :work_order_id
+   FOR UPDATE;
+
+   -- 2. Lock target work_order_services row SECOND (replay if completion_operation_id already committed)
+   SELECT wos.id, wos.work_order_id, wos.entitlement_id, wos.employee_id, wos.status, wos.version, wos.completion_operation_id
+   FROM automotive_operations.work_order_services wos
+   WHERE wos.id = :work_order_service_id
+     AND wos.work_order_id = :work_order_id
+   FOR UPDATE;
+   -- If completion_operation_id = :operation_id -> COMMIT/return stored 200 OK (duplicate retry; no second redemption).
+   -- Else verify assigned employee_id == :caller_employee_id, store scope, status = 'IN_PROGRESS',
+   -- version = :expected_version, and prerequisite physical fulfillment ack if installation-bound.
+
+   -- 3. Lock associated service_entitlements row THIRD
+   SELECT id, status, redeemed_at
+   FROM automotive_operations.service_entitlements
+   WHERE id = :entitlement_id
+   FOR UPDATE;
+
+   -- 4. Transition child service & redeem entitlement atomically
+   UPDATE automotive_operations.work_order_services
+   SET status = 'COMPLETED',
+       completed_at = clock_timestamp(),
+       completion_operation_id = :operation_id,
+       version = version + 1,
+       updated_at = clock_timestamp()
+   WHERE id = :work_order_service_id
+     AND employee_id = :caller_employee_id
+     AND status = 'IN_PROGRESS'
+     AND version = :expected_version;
+
+   UPDATE automotive_operations.service_entitlements
+   SET status = 'REDEEMED',
+       work_order_service_id = :work_order_service_id,
+       redeemed_at = clock_timestamp(),
+       version = version + 1,
+       updated_at = clock_timestamp()
+   WHERE id = :entitlement_id
+     AND status IN ('SCHEDULED', 'IN_PROGRESS')
+     AND redeemed_at IS NULL; -- affected_rows = 1; duplicate requests cannot redeem twice
+
+   -- 5. Recompute parent work_orders.status AFTER child update while holding work_orders FOR UPDATE
+   UPDATE automotive_operations.work_orders wo
+   SET status = CASE
+           WHEN counts.total = counts.completed THEN 'COMPLETED'
+           WHEN counts.completed > 0 THEN 'PARTIALLY_COMPLETED'
+           WHEN counts.in_progress > 0 THEN 'IN_PROGRESS'
+           ELSE 'PENDING'
+       END,
+       completed_at = CASE WHEN counts.total = counts.completed THEN clock_timestamp() ELSE NULL END,
+       version = version + 1,
+       updated_at = clock_timestamp()
+   FROM (
+       SELECT work_order_id,
+              COUNT(*) AS total,
+              COUNT(*) FILTER (WHERE status = 'COMPLETED') AS completed,
+              COUNT(*) FILTER (WHERE status = 'IN_PROGRESS') AS in_progress
+       FROM automotive_operations.work_order_services
+       WHERE work_order_id = :work_order_id
+       GROUP BY work_order_id
+   ) counts
+   WHERE wo.id = counts.work_order_id;
+
+   -- 6. Emit WorkOrderServiceCompletedEvent (and WorkOrderCompletedEvent when derived status = 'COMPLETED')
+   INSERT INTO automotive_operations.outbox_event (...) VALUES (...);
+   COMMIT;
+   ```
+   - **Two-Employee Concurrent Completion Example**: Work order `WO-1` has two `IN_PROGRESS` services (`S1` assigned to `E1`, `S2` assigned to `E2`). `E1` and `E2` call `complete` simultaneously. Both execute `SELECT ... FROM work_orders WHERE id = 'WO-1' FOR UPDATE`. `E1` acquires the `WO-1` lock first (`E2` blocks on `WO-1`), transitions `S1 -> COMPLETED` + `E1_entitlement -> REDEEMED`, recomputes `counts = (total=2, completed=1, in_progress=1)` $\to$ `WO-1.status = 'PARTIALLY_COMPLETED'`, and commits. `E2` now acquires the `WO-1` lock, transitions `S2 -> COMPLETED` + `E2_entitlement -> REDEEMED`, recomputes `counts = (total=2, completed=2, in_progress=0)` seeing `E1`'s committed `S1 = COMPLETED`, sets `WO-1.status = 'COMPLETED'`, emits `WorkOrderCompletedEvent`, and commits.
+3. **Serialized Purchased-Product Allocation Association (`P8-DEC-03`)**:
+   ```sql
+   BEGIN;
+   -- Lock affected product order_items in deterministic ascending UUID order to serialize concurrent claims
+   SELECT id, quantity, item_type FROM automotive_operations.order_items
+   WHERE order_id = :order_id AND id = ANY(:product_order_item_ids)
+   ORDER BY id ASC FOR UPDATE;
+   -- Verify item_type = 'PHYSICAL_PRODUCT', service_order_item.item_type = 'SERVICE', and for each product line:
+   -- SELECT COALESCE(SUM(allocated_quantity), 0) FROM automotive_operations.order_service_product_allocations
+   -- WHERE product_order_item_id = :product_order_item_id;
+   -- Require existing_allocated + :new_alloc_qty <= product_order_item.quantity (else ROLLBACK -> 409 PRODUCT_ALLOCATION_EXCEEDS_PURCHASED_QTY)
+   INSERT INTO automotive_operations.order_service_product_allocations (...) VALUES (...);
+   COMMIT;
+   ```
+4. **Crash-Recoverable One-Time Pickup Handover (`CHK-21`, `CHK-22`, `P8-DEC-06`)**:
+   - **TX1 (Durable Fulfillment Intent)**: Lock `order_pickup_handovers WHERE id = :id FOR UPDATE`, enforce `status = 'ACTIVE' AND expires_at > clock_timestamp() AND attempt_count < 5`, verify keyed `pin_hmac`, set `status = 'FULFILLMENT_PENDING'`, `used_at = clock_timestamp()`, and `COMMIT` (PIN cannot be reused).
+   - **Remote Call (Outside TX1)**: Call `automotive-product` `ACT-PRD-031` with the stored `handover_operation_id`.
+   - **TX2 / Crash Recovery**: On `200 OK` (or idempotent replay), set `status = 'FULFILLED'`, `fulfilled_at = clock_timestamp()`. On crash/timeout, leave `FULFILLMENT_PENDING` or set `FULFILLMENT_UNCERTAIN`; `CheckoutSagaRecoveryJob` / `PickupHandoverReconciliationWorker` retries `ACT-PRD-031` with the **same `handover_operation_id`** (`inventory_operation_batch.operation_id UNIQUE` prevents double stock deduction).
 3. **Serialized Concurrent Refund Claim & Reconciliation (`ACT-OPS-007`)**:
    - **TX1 (Claim & Reserve Refundable Balance)**:
      ```sql
@@ -678,11 +802,11 @@ CREATE UNIQUE INDEX idx_work_order_quote_rev ON automotive_operations.supplement
      RETURNING fencing_generation;
      ```
    - **Reconciling Uncertain Scheduling & Expired Leases**: If the call to `store-management` times out or lease expires, `EntitlementSchedulingReconciliationJob` **first queries `store-management` by `operation_id`** (`GET /api/v1/appointments/by-operation/{operationId}`): if `BOOKED`, transitions `service_entitlements` to `SCHEDULED`; if definitely not created, releases `SCHEDULING -> AVAILABLE` (never blindingly unlocking an already-booked appointment).
-   - **At-Most-Once Terminal Redemption (After Part 8 Task Completion)**:
+   - **At-Most-Once Terminal Redemption (After Part 8 Service Completion)**:
      ```sql
      UPDATE automotive_operations.service_entitlements
      SET status = 'REDEEMED',
-         work_order_task_id = :task_id,
+         work_order_service_id = :work_order_service_id,
          redeemed_at = clock_timestamp(),
          version = version + 1,
          updated_at = clock_timestamp()
