@@ -332,12 +332,26 @@ All events publish to durable topic exchange **`tirestore.events`** with explici
 | :--- | :--- | :--- | :--- | :--- |
 | **`ProductPriceChangedEvent`** | `automotive-product` | `catalog.product.price` | `automotive-operations` (`q.ops.catalog-price`) | Base or store override price updated |
 | **`StockAllocationConfirmedEvent`** | `automotive-product` | `inventory.stock.allocated` | `automotive-operations` (`q.ops.stock-allocated`) | Checkout stock allocation confirmed |
-| **`OrderConfirmedEvent`** | `automotive-operations`| `order.commerce.confirmed` | `notification` (`q.notif.order-confirmed`), `automotive-operations` | Order obligations confirmed |
+| **`OrderConfirmedEvent`** | `automotive-operations`| `order.commerce.confirmed` | `notification` (`q.notif.order-confirmed`), `automotive-operations` | Order obligations confirmed & payment captured (`P6-DEC-01`) |
+| **`PaymentAuthorizedEvent`** | `automotive-operations` | `payment.intent.authorized` | `automotive-operations` (SSE) | Customer payment authorized (`requires_capture`) |
+| **`PaymentCapturedEvent`** | `automotive-operations` | `payment.intent.captured` | `notification` (`q.notif.payment-captured`), `automotive-operations` (SSE) | Payment captured and invoice issued |
+| **`RefundProcessedEvent`** | `automotive-operations` | `payment.refund.processed` | `notification` (`q.notif.refund-processed`), `automotive-operations` (SSE) | Refund reconciled with Stripe |
 | **`OrderCancelledEvent`** | `automotive-operations`| `order.commerce.cancelled` | `automotive-product` (`q.prd.order-cancelled`), `store-management` (`q.str.order-cancelled`), `notification` (`q.notif.order-cancelled`) | Customer cancel or saga compensation |
 | **`QuoteApprovedEvent`** | `automotive-operations`| `workshop.quote.approved` | `notification` (`q.notif.quote-approved`) | Customer authorized supplemental repairs |
-| **`WorkOrderCompletedEvent`** | `automotive-operations`| `workshop.order.completed` | `automotive-product` (`q.prd.wo-completed`), `notification` (`q.notif.wo-completed`) | Shop labor finished; parts consumed |
-| **`AppointmentConfirmedEvent`** | `appointment` | `appointment.booking.confirmed`| `notification` (`q.notif.appt-confirmed`), `store-management` (`q.str.appt-confirmed`) | Service bay booking finalized |
-| **`AppointmentRescheduledEvent`**| `appointment` | `appointment.booking.rescheduled`| `notification` (`q.notif.appt-rescheduled`), `store-management` (`q.str.appt-rescheduled`) | Booking moved to new bay / time slot |
+| **`WorkOrderServiceCompletedEvent`** | `automotive-operations`| `workshop.service.completed` | `notification` (`q.notif.wo-service-completed`) | Individual work-order service completed & entitlement `REDEEMED` locally (`P8-DEC-08`) |
+| **`WorkOrderCompletedEvent`** | `automotive-operations`| `workshop.order.completed` | `store-management` (`q.str.wo-completed`), `notification` (`q.notif.wo-completed`) | All visit services completed; `store-management` transitions appointment `IN_SERVICE -> COMPLETED` idempotently (`P8-DEC-08`) |
+| **`ServiceEntitlementIssuedEvent`** | `automotive-operations` | `entitlement.service.issued` | `notification` (`q.notif.entitlement-issued`) | Paid material-free service unit `AVAILABLE` for scheduling (`P7-DEC-01`) |
+| **`ServiceEntitlementScheduledEvent`** | `automotive-operations` | `entitlement.service.scheduled` | `automotive-operations` (SSE) | Entitlement unit bound to `BOOKED` appointment |
+| **`ServiceEntitlementRedeemedEvent`** | `automotive-operations` | `entitlement.service.redeemed` | `notification` (`q.notif.entitlement-redeemed`), `automotive-operations` (SSE) | At-most-once terminal redemption after Part 8 task completion (`P7-DEC-07`) |
+| **`AppointmentBookedEvent`** | `store-management` *(merged from `appointment`)* | `appointment.booking.booked`| `notification` (`q.notif.appt-booked`), `automotive-operations` (`q.ops.appt-booked`) | Service bay & appointment `BOOKED` (`CONFIRMED` bay occupancy) |
+| **`AppointmentRescheduledEvent`**| `store-management` *(merged from `appointment`)* | `appointment.booking.rescheduled`| `notification` (`q.notif.appt-rescheduled`) | Booking atomically moved to new slot (`P7-DEC-04`) |
+| **`AppointmentCancelledEvent`** | `store-management` *(merged from `appointment`)* | `appointment.booking.cancelled` | `notification` (`q.notif.appt-cancelled`), `automotive-operations` (`q.ops.appt-cancelled`) | Appointment cancelled (non-destructive); restores unused eligible entitlements (`P7-DEC-05`) |
+| **`AppointmentCheckedInEvent`** | `store-management` | `appointment.visit.checked-in` | `automotive-operations` (`q.ops.appt-checked-in`) | Customer vehicle checked in (`BOOKED -> CHECKED_IN`) |
+| **`AppointmentNoShowEvent`** | `store-management` | `appointment.visit.no-show` | `notification` (`q.notif.appt-no-show`), `automotive-operations` (`q.ops.appt-no-show`) | Staff marked `NO_SHOW` (no auto-fee/redemption/refund, `P7-DEC-08`) |
+| **`AppointmentCompletedEvent`** | `store-management` | `appointment.visit.completed` | `notification` (`q.notif.appt-completed`) | All visit service tasks resolved (`IN_SERVICE -> COMPLETED`) |
+| **`AppointmentRequiresStaffReviewEvent`** | `store-management` | `appointment.exception.staff-review` | `notification` (`q.notif.staff-review`) | Store closure, bay outage, late arrival, or overrun requires staff intervention (`P7-DEC-08`) |
+| **`ServiceSlotAvailabilityChangedEvent`** | `store-management` | `slot.availability.changed` | `automotive-operations` (per-pod ephemeral SSE fan-out) | Bay hold/confirm/release/expiry/closure changed slot availability (`P5-DEC-09`) |
+| **`StoreClosureImpactedAppointmentsEvent`** | `store-management` | `store.closure.impacted` | `notification` (`q.notif.store-closure`) | Unexpected store closure flagged confirmed appointments for review (`P5-DEC-10`) |
 | **`VehicleDepositHeldEvent`** | `vehicle-sales` | `sales.vehicle.deposit_held` | `vehicle-product` (`q.vpr.deposit-held`), `notification` (`q.notif.deposit-held`) | Deposit collected; VIN held |
 | **`VehicleSoldEvent`** | `vehicle-sales` | `sales.vehicle.sold` | `vehicle-product` (`q.vpr.vehicle-sold`), `notification` (`q.notif.vehicle-sold`) | Contract executed; VIN marked SOLD |
 
@@ -367,8 +381,8 @@ To prevent high-latency synchronous RPC fan-outs across the API Gateway during b
 | Projection Target | Destination Service | Source Service | Copied Attributes | Synchronization Trigger | Stale Tolerance | Authoritative Authority |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Cart Product Display** | `automotive-operations` (Redis) | `automotive-product` | SKU name, brand, thumbnail URL, list price | Copied on item-add; revalidated on `/validate` | Max 24 hours | **NEVER authorizes checkout! Must revalidate.** |
-| **Service Duration Cache** | `appointment` (Local Memory/PG) | `automotive-product` | Service code, estimated duration, required bay type | Consumes `ServiceDefinitionChangedEvent` | Max 6 hours | Advisory for slot calculation; re-verified at bay hold. |
-| **Store Capability Projection**| `appointment` | `store-management` | Store ID, active bay count, alignment rack capability | Consumes `StoreOfferingChangedEvent` | Max 24 hours | Re-verified during bay reservation. |
+| **Service Duration Cache** | `store-management` *(merged from `appointment`)* | `automotive-product` | Service code, estimated duration, `requires_store_materials` | Consumes `ServiceDefinitionChangedEvent` | Max 6 hours | Advisory for slot calculation; re-verified at checkout/hold. |
+| **Store Capability Projection**| *(Removed — consolidated locally inside `store-management` per `P5-DEC-01`)* | `store-management` | — | Local ACID query | Zero staleness | Authoritative inside `store_management_db`. |
 | **Customer Garage Profile** | `automotive-operations` | `identity-access` | Vehicle ID, YMMT, license plate | Fetched on checkout initiation | Max 1 hour | Immutable snapshot on order. |
 
 ### Strict Projection Rules
