@@ -3,25 +3,25 @@ import './globals.css';
 import { Providers } from './providers';
 import { SiteHeader } from '@/components/site-header';
 import { SiteFooter } from '@/components/site-footer';
+import { SiteShell } from '@/components/site-shell';
 
 export const metadata: Metadata = {
   title: 'Steven Mechanics | Tires & automotive care',
   description:
     'Explore tires and automotive services in the Steven Mechanics website demonstration.',
 };
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
       <body>
-        <a href="#main" className="skip-link">
-          Skip to content
-        </a>
         <Providers>
-          <SiteHeader />
-          <main id="main" tabIndex={-1}>
+          <SiteShell
+            header={<SiteHeader />}
+            footer={<SiteFooter />}
+          >
             {children}
-          </main>
-          <SiteFooter />
+          </SiteShell>
         </Providers>
       </body>
     </html>
