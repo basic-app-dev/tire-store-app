@@ -36,14 +36,17 @@ if [ "${TARGET}" = "all" ]; then
     "vehicle-product"
     "notification"
     "identity-access"
-    "appointment"
     "store-management"
-    "web"
+    "customer-web"
+    "employee-web"
   )
   for SVC in "${SERVICES[@]}"; do
     stop_container "${SVC}"
   done
   log_success "All owned application containers stopped."
+elif [ "${TARGET}" = "frontend" ]; then
+  stop_container "customer-web"
+  stop_container "employee-web"
 else
   stop_container "${TARGET}"
 fi

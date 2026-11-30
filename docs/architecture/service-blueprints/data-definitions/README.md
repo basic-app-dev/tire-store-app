@@ -32,12 +32,12 @@ Each standalone microservice owns an implementation-ready data specification det
 
 | Service Specification | Port | Primary Storage | Key Tables / Redis Namespaces |
 | :--- | :---: | :--- | :--- |
-| **[`services/automotive-operations.md`](./services/automotive-operations.md)** | 8091 | PostgreSQL + Redis | `orders`, `order_items`, `order_service_product_allocations`, `order_pickup_handovers`, `checkout_attempt`, `checkout_saga_instance`, `work_orders`, `work_order_services`; Redis `cart:account:{user_id}` |
+| **[`services/automotive-operations.md`](./services/automotive-operations.md)** | 8091 | PostgreSQL + Redis | `orders`, `order_items`, `order_service_product_allocations`, `order_pickup_handovers`, `checkout_attempt`, `checkout_saga_instance`, `cart_switch_fences`, `work_orders`, `work_order_services`; Redis `cart:account:{customer_id}`, `cart:switch-lock:{customer_id}` |
 | **[`services/automotive-product.md`](./services/automotive-product.md)** | 8092 | PostgreSQL | `product_category`, `brand`, `physical_product`, `tire_spec`, `wiper_spec`, `wheel_spec`, `brake_spec`, `service`, `service_material_requirement`, `store_service_price`, `vehicle_configuration`, fitment evidence, `store_inventory`, `stock_reservation_group`, `stock_reservation_line`, `inventory_operation_batch`, `inventory_operation` |
 | **[`services/vehicle-sales.md`](./services/vehicle-sales.md)** | 8093 | PostgreSQL + S3 | `sales_deals`, `holding_deposits`, `sales_contracts`, `trade_in_appraisals`, `vehicle_sales_sagas` |
 | **[`services/vehicle-product.md`](./services/vehicle-product.md)** | 8094 | PostgreSQL + S3 | `vin_vehicles`, `mechanical_inspections`, `vin_sales_holds`, `vehicle_listings`, `vehicle_photos` |
 | **[`services/notification.md`](./services/notification.md)** | 8095 | PostgreSQL | `notification_templates`, `customer_preferences`, `notification_requests`, `delivery_attempts` |
-| **[`identity-access.md`](./services/identity-access.md)** | 8096 | PostgreSQL | `user_profiles`, `store_role_assignments`, `customer_garage_vehicles` |
+| **[`identity-access.md`](./services/identity-access.md)** | 8096 | PostgreSQL | `customers`, `employees`, `system_bootstrap_state`, `employee_provisioning_attempts`, `employee_lifecycle_sync_tasks`, `employee_lifecycle_audit_log`, `preferred_store_switch_attempts`, `store_role_assignments`, `global_role_assignments`, `customer_garage_vehicles` |
 | **[`store-management.md`](./services/store-management.md)** | 8098 | PostgreSQL + PostGIS | `store_branches`, `store_operating_hours`, `store_calendar_exceptions`, `store_service_offerings`, `service_bays`, `bay_unavailability_blocks`, `bay_schedule_entries`, `service_appointments`, `appointment_services`, `appointment_reschedule_logs` |
 
 > *Historical Archive*: Retired `appointment_db` notes are archived at [`../archive/appointment-data-legacy.md`](../archive/appointment-data-legacy.md).

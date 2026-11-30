@@ -1,38 +1,82 @@
 # Microservice Architecture Specification: `identity-access`
 
 > **Service Identity**: `identity-access` (Port 8096)
-> **Status**: AUTHORITATIVE IMPLEMENTATION SPECIFICATION (Phase 2F-B-R2)
-> **Primary Authority**: User Profiles, Keycloak OIDC Sync, Store-Scoped Staff RBAC & Customer Virtual Garage
-> **Storage**: PostgreSQL (profiles, store role assignments, customer garage vehicles)
-> **Consolidated Modules**: 2 Substantive Modules
-> **Total Activities Owned**: 7 Activities (`ACT-IDN-001` through `ACT-IDN-007`)
-> **Total Unique HTTP Endpoints**: 7 Endpoints
+> **Status**: AUTHORITATIVE SPECIFICATION (`P11-DEC-01`–`P11-DEC-10`; resolves `SEC-02`, addresses `SEC-05`)
+> **Primary Authority**: Separated Customer & Employee Profiles, OIDC `(iss, sub)` $\to$ Application UUID Resolution, Application-Managed Employee Provisioning & Lifecycle, Customer Preferred Store & Switch Orchestration, Store-Scoped & Global Staff RBAC, and Customer Virtual Garage
+> **Storage**: PostgreSQL (`identity_access_db` / `identity_access`)
+> **Substantive Modules**: 2 Modules (`IAM` + `Customer Garage`)
+> **Total Activities Owned**: 16 Activities (`ACT-IDN-001`–`ACT-IDN-016`) + Recovery/Sync Workers + Restricted `super_admin` Bootstrap
 
 ---
 
 ## 1. Domain Boundary & Module Architecture
 
-`identity-access` handles user context, customer vehicle garage persistence, and store-level authorization enforcement.
+`identity-access` integrates with the shared **Keycloak** OIDC deployment/realm (authoritative for authentication, credentials, invitations, sessions, MFA, and JWT issuance) while owning application-owned UUIDs (`customers.id`, `employees.id`), `(identity_issuer, identity_subject)` mappings, employee lifecycle (`PENDING_INVITATION` | `ACTIVE` | `INACTIVE`), durable provisioning/deactivation coordination, authorization assignments, durable preferred-store switch orchestration, and customer virtual garage vehicles.
 
-```
+```text
 identity-access (Port 8096)
-├── iam/          # MODULE 1: Identity & Access Management (IAM) Module (4 activities: ACT-IDN-001..ACT-IDN-004)
-└── garage/       # MODULE 2: Customer Garage Module (3 activities: ACT-IDN-005..ACT-IDN-007)
+├── iam/          # MODULE 1: Identity & Access Management (IAM) Module (13 activities: ACT-IDN-001..004, 008..016 + Workers + Bootstrap)
+└── garage/       # MODULE 2: Customer Garage Module (3 activities: ACT-IDN-005..007)
 ```
+
+### Key Boundary Invariants (`P11-DEC-01`–`P11-DEC-10`)
+1. **Application-Owned UUIDs & OIDC Resolution (`P11-DEC-05`)**: `customers.id` and `employees.id` are independent application UUIDs; OIDC `sub` is opaque `TEXT`. Business-domain contracts use application UUIDs resolved from verified `(iss, sub)` via `ACT-IDN-004` / gateway-verified context.
+2. **Separated Accounts & Mutual Exclusivity (`P11-DEC-01`)**: `customers` and `employees` are separate tables with no shared profile/registry table and no email auto-linking. All creation paths acquire `pg_advisory_xact_lock` on length-prefixed `(identity_issuer, identity_subject)` before cross-table checks in one TX.
+3. **Portal Isolation & Fail-Closed Lifecycle (`P11-DEC-02`, `P11-DEC-08`, `P11-DEC-10`, `SEC-05`)**: Customer endpoints reject employees (`403`); employee/admin endpoints reject customers (`403`). Customers require `is_active = TRUE`; employees require `account_status = 'ACTIVE'`. Disabled/pending employees (`PENDING_INVITATION`, `INACTIVE`) and revoked assignments fail closed in `ACT-IDN-004` and all protected endpoints even if a previously issued Keycloak JWT has not expired.
+4. **Mandatory Active Preferred Store (`P11-DEC-03`, `P11-DEC-04`)**: Customers may authenticate and select a store while `preferred_store_id IS NULL` (`ONBOARDING_INCOMPLETE`), but shopping operations fail closed until an active store is set and no switch is unresolved.
 
 ---
 
-## 2. Activity Catalog & API Contracts by Module
+## 2. Module Specifications & Business Activities
 
 ### 2.1 Module 1: Identity & Access Management (IAM) Module
-- **ACT-IDN-001**: Synchronize Keycloak User Profile (`POST /api/v1/identity/sync`) | Zero password storage; OIDC subject sync | SLO: < 45 ms.
-- **ACT-IDN-002**: Assign Store-Scoped Staff Role (`POST /api/v1/identity/admin/users/{id}/roles`) | Binds user to store_id | SLO: < 60 ms.
-- **ACT-IDN-003**: Revoke Store-Scoped Staff Role (`DELETE /api/v1/identity/admin/users/{id}/roles/{roleId}`) | SLO: < 50 ms.
-- **ACT-IDN-004**: Validate User Store-Level Authorization (`POST /api/v1/identity/validate-access`) | Token scope evaluation | SLO: < 20 ms.
 
----
+- **ACT-IDN-001**: Synchronize Authenticated Customer Profile (`POST /api/v1/identity/customers/sync`, CUSTOMER) | SLO: < 45 ms.
+  - **Contract**: Extracts `(iss, sub)` and server-controlled `customer` classification strictly from verified Keycloak JWT (conflicts fail closed `403`). Acquires length-prefixed `(iss, sub)` advisory lock before checking `employees` (`409 ACCOUNT_TYPE_CONFLICT`), upserts `customers` (`is_active = TRUE` enforced; disabled customers cannot self-reactivate), and returns `customer_id`, profile, and `onboarding_status`.
+- **ACT-IDN-002**: Assign Store-Scoped Employee Role (`POST /api/v1/identity/admin/employees/{id}/store-roles`, STAFF: `store_manager` / `super_admin`) | SLO: < 60 ms.
+  - **Contract**: Caller must be `ACTIVE`. Acquires per-employee advisory lock (`emp-authz:{id}`) to serialize against concurrent deactivation/reactivation. Target `{id}` must exist in `employees` and not be `INACTIVE` (`409`). `store_manager` may assign `shop_worker`/`store_manager` **only** within their own active assigned `store_id`s and can never grant `super_admin`.
+- **ACT-IDN-003**: Revoke Store-Scoped Employee Role (`DELETE /api/v1/identity/admin/employees/{id}/store-roles/{roleId}`, STAFF: `store_manager` / `super_admin`) | SLO: < 50 ms.
+  - **Contract**: Caller must be `ACTIVE`. Acquires per-employee advisory lock (`emp-authz:{id}`), then soft-revokes (`is_active = FALSE, revoked_at = NOW(), revoked_by_employee_id = caller`) preserving audit history (`SEC-03`).
+- **ACT-IDN-004**: Validate & Resolve Account / Store Authorization (`POST /api/v1/identity/validate-access`, INTERNAL / GATEWAY / SERVICES) | SLO: < 20 ms.
+  - **Contract**: Resolves verified `(identity_issuer, identity_subject)` to application `customer_id` or `employee_id`. Enforces `customers.is_active = TRUE` for `CUSTOMER` portal and `employees.account_status = 'ACTIVE'` for `EMPLOYEE` portal (`PENDING_INVITATION` and `INACTIVE` fail closed with `403` even on unexpired JWTs). Checks `store_role_assignments` / `global_role_assignments`, and for customer shopping checks returns `preferred_store_id` + unresolved switch guard (`409 STORE_SWITCH_IN_PROGRESS`).
+- **ACT-IDN-008**: Provision Employee Account via Keycloak Admin API (`POST /api/v1/identity/admin/employees`, STAFF: `store_manager` / `super_admin`, `Idempotency-Key` required) | SLO: < 150 ms.
+  - **Authorization**: Caller must be `ACTIVE`. `store_manager` may provision only within their assigned `store_id`(s) and cannot grant `super_admin`. Only `super_admin` may provision cross-store employees or `super_admin`.
+  - **Idempotency (`P11-DEC-07`)**: Requires UUIDv4 `Idempotency-Key` scoped to `(requesting_employee_id, idempotency_key)` with immutable SHA-256 `request_hash`. Payload mismatch returns `422 IDEMPOTENCY_KEY_PAYLOAD_MISMATCH`. Same-key duplicate returns `202 Accepted` (if unresolved) or `201`/`200` (if `COMPLETED`).
+  - **Durable Workflow (`P11-DEC-06`)**:
+    1. *TX 1 (`PENDING`)*: Validate caller scope & target store (`store-management`); insert `employee_provisioning_attempts` (`PENDING`, generating `keycloak_provisioning_correlation_id`). Concurrent same-email provisioning is blocked by `uq_active_provisioning_email` (`409`).
+    2. *Keycloak Admin API*: Create Keycloak user with `enabled = true`, `emailVerified = false`, `requiredActions = ['UPDATE_PASSWORD', 'VERIFY_EMAIL']`, and custom attribute `provisioning_correlation_id = :correlationId` (never auto-linking an existing Keycloak user by email). Persist `(keycloak_issuer, keycloak_subject)` $\to$ `KEYCLOAK_CREATED` in PostgreSQL **before** dispatching invitation email.
+    3. *TX 2 (`EMPLOYEE_PERSISTED` / `COMPLETED`)*: Acquire length-prefixed `(iss, sub)` advisory lock, verify `customers` exclusivity (`409 ACCOUNT_TYPE_CONFLICT`), insert `employees` (`account_status = 'PENDING_INVITATION'`, `lifecycle_version = 0`), insert initial `store_role_assignments` / `global_role_assignments`, insert `employee_lifecycle_audit_log` (`PROVISIONED`), and transition attempt to `EMPLOYEE_PERSISTED` (then dispatch Keycloak `execute-actions-email` or enqueue `RESEND_INVITATION` via `employee_lifecycle_sync_tasks`; once dispatched/queued, mark `COMPLETED`).
+    4. *Safe Compensation & Reconciliation*: Before any terminal failure/compensation, workers **must** query Keycloak Admin API by `provisioning_correlation_id` (and `target_email` with matching `provisioning_correlation_id` attribute) to reconcile uncertain/lost responses. Compensation (`COMPENSATING`) verifies `attempt.employee_id IS NULL` and `NOT EXISTS (SELECT 1 FROM employees WHERE identity_issuer = :iss AND identity_subject = :sub)` before deleting **only** the Keycloak user with matching `provisioning_correlation_id`—never deleting a committed employee or unrelated Keycloak account.
+- **ACT-IDN-009**: Get Authenticated Customer Profile & Preferred Store (`GET /api/v1/identity/customers/me`, CUSTOMER) | SLO: < 25 ms.
+  - **Contract**: Returns application `customer_id`, profile, `preferred_store_id`, `preferred_store_version`, `onboarding_status`, and `has_unresolved_switch`. Checks `store-management` (`GET /api/v1/stores/{id}`) for `preferred_store_status: ACTIVE | INACTIVE | UNAVAILABLE` (`503` never clears `preferred_store_id`).
+- **ACT-IDN-010**: Set or Switch Customer Preferred Store (`PUT /api/v1/identity/customers/me/preferred-store`, CUSTOMER) | SLO: < 85 ms.
+  - **Contract**: Orchestrates `preferred_store_switch_attempts` (`PENDING -> CART_RESET_CONFIRMED -> PREFERRED_STORE_UPDATED -> COMPLETED`, plus `REJECTED` / `FAILED`) with `automotive-operations` (`cart_switch_fences` + `cart:switch-lock:{customer_id}`) and `store-management` active-store validation (`P11-DEC-04`).
+- **ACT-IDN-011**: Get Authenticated Employee Profile & Role Scope (`GET /api/v1/identity/employees/me`, EMPLOYEE) | SLO: < 25 ms.
+  - **Contract**: Returns application `employee_id`, `account_status`, profile, active `store_role_assignments`, and active `global_role_assignments`. Rejects customer JWTs (`403`) and `PENDING_INVITATION` / `INACTIVE` employees (`403`).
+- **ACT-IDN-012**: Grant / Revoke Global Employee Role (`POST /api/v1/identity/admin/employees/{id}/global-roles`, `DELETE .../global-roles/{roleId}`, STAFF: `super_admin` ONLY) | SLO: < 50 ms.
+  - **Contract**: Caller must be `ACTIVE` `super_admin`. Acquires shared `'identity-access:global-super-admin-guard'` advisory lock **then** per-employee `'emp-authz:{id}'` advisory lock before revoking `super_admin`, preventing concurrent removal/deactivation of the final active `super_admin` (`409 CANNOT_DEACTIVATE_LAST_SUPER_ADMIN`).
+- **ACT-IDN-013**: Deactivate Employee Account (`POST /api/v1/identity/admin/employees/{employeeId}/deactivate`, STAFF: `store_manager` / `super_admin`) | SLO: < 80 ms.
+  - **Authorization & Safety (`P11-DEC-10`)**: Caller must be `ACTIVE`. Acquires `'identity-access:global-super-admin-guard'` (if target holds `super_admin`) **then** per-employee `'emp-authz:{employeeId}'` advisory lock + `SELECT ... FOR UPDATE` on target `employees` and active role rows:
+    - `store_manager` may deactivate **only** a `shop_worker` assigned exclusively to that manager's authorized store(s) (zero active roles at other stores, zero active `store_manager`/`super_admin` roles). Multi-store employees, other `store_manager`s, and `super_admin`s are rejected (`403`).
+    - `super_admin` may deactivate globally, except the final `ACTIVE` `super_admin` (`409 CANNOT_DEACTIVATE_LAST_SUPER_ADMIN`).
+  - **Contract**: In **one local PostgreSQL TX**, sets `employees.account_status = 'INACTIVE'`, increments `lifecycle_version`, sets `deactivated_at = NOW()`, `deactivated_by_employee_id = caller`, marks older `PENDING` sync tasks `SUPERSEDED`, inserts `employee_lifecycle_audit_log` (`DEACTIVATED`), and enqueues `employee_lifecycle_sync_tasks` (`DEACTIVATE_KEYCLOAK`, `expected_lifecycle_version = newVersion`, `intended_keycloak_enabled = FALSE`, `PENDING`). Protected endpoints deny the employee immediately; `EmployeeLifecycleSyncJob` (and serialized Keycloak sync) disables the user and revokes Keycloak sessions, preserving all historical employee/work-order/role-assignment records.
+- **ACT-IDN-014**: Reactivate Employee Account (`POST /api/v1/identity/admin/employees/{employeeId}/reactivate`, STAFF: `store_manager` / `super_admin`) | SLO: < 80 ms.
+  - **Contract**: Caller must be `ACTIVE`. Acquires `'emp-authz:{employeeId}'` advisory lock + `SELECT ... FOR UPDATE`. Enforces the same `store_manager` scope rule (`INACTIVE` target must have active `shop_worker` assignment(s) exclusively within the manager's store(s) and no `store_manager`/`super_admin` roles; unassigned/multi-store targets require `super_admin`). Verifies target is `INACTIVE`, **never** auto-restores revoked roles, and first confirms Keycloak re-enablement (`REACTIVATE_KEYCLOAK`) + checks Keycloak `emailVerified` and `requiredActions` before transitioning to `ACTIVE` (if setup complete) or `PENDING_INVITATION` (if setup incomplete), incrementing `lifecycle_version` and writing `employee_lifecycle_audit_log` (`REACTIVATED`).
+- **ACT-IDN-015**: Complete Employee Onboarding Verification & Resend Invitation (`POST /api/v1/identity/employees/me/complete-onboarding` [EMPLOYEE: `PENDING_INVITATION` only], `POST /api/v1/identity/admin/employees/{employeeId}/resend-invitation` [STAFF]) | SLO: < 80 ms.
+  - **Onboarding Completion**: Accessible to eligible `PENDING_INVITATION` employees without granting access to protected business endpoints (`ACT-IDN-004` still denies `PENDING_INVITATION` for business routes). `identity-access` verifies via Keycloak Admin API that `enabled = true`, `emailVerified = true`, and `requiredActions = []`, then executes guarded SQL `UPDATE identity_access.employees SET account_status = 'ACTIVE', activated_at = NOW(), lifecycle_version = lifecycle_version + 1 WHERE id = :id AND account_status = 'PENDING_INVITATION'` (`0` rows if concurrently deactivated $\to$ `403 EMPLOYEE_INACTIVE`).
+  - **Resend Invitation**: Validates caller authorization and checks `employees.account_status = 'PENDING_INVITATION'` (`409` if `ACTIVE` or `INACTIVE`) before enqueueing `RESEND_INVITATION` (`expected_lifecycle_version = current`).
+- **ACT-IDN-016**: Get Employee Provisioning Attempt Status (`GET /api/v1/identity/admin/employees/provisioning-attempts/{attemptId}`, STAFF: `store_manager` / `super_admin`) | SLO: < 25 ms.
+  - **Contract**: Returns current `status`, `employee_id`, `failure_reason`, and timestamps scoped to caller's store/global authority.
 
-### 2.2 Module 2: Customer Garage Module
-- **ACT-IDN-005**: Save Customer Vehicle to Virtual Garage (`POST /api/v1/identity/garage/vehicles`) | YMMT, license plate, VIN | SLO: < 40 ms.
-- **ACT-IDN-006**: Query Customer Garage Vehicles (`GET /api/v1/identity/garage/vehicles`) | Fast customer garage load | SLO: < 25 ms.
-- **ACT-IDN-007**: Remove Vehicle from Garage (`DELETE /api/v1/identity/garage/vehicles/{id}`) | Soft delete | SLO: < 30 ms.
+### 2.2 Background Workers & Restricted Bootstrap (`P11-DEC-04`, `P11-DEC-06`, `P11-DEC-09`, `P11-DEC-10`)
+
+- **`EmployeeProvisioningRecoveryJob`** (`@Scheduled`, `SKIP LOCKED` + `worker_owner`/30s lease/`attempt_version`): Drives unresolved attempts forward or compensates safely. Before any terminal rejection/failure or compensation, reconciles with Keycloak via `provisioning_correlation_id`, verifies `employees` row does not exist (`attempt.employee_id IS NULL`), and re-verifies caller `ACTIVE` + scope. *(Keycloak Admin REST API does not provide custom fencing tokens; recovery guarantees rely on `provisioning_correlation_id` reconciliation and local PostgreSQL uniqueness/exclusivity invariants.)*
+- **`EmployeeLifecycleSyncJob`** (`@Scheduled`, `SKIP LOCKED` + `worker_owner`/30s lease/`task_version`): Executes `DEACTIVATE_KEYCLOAK`, `REACTIVATE_KEYCLOAK`, and `RESEND_INVITATION` under a per-employee serialization lock; after any Keycloak HTTP call completes, **re-reads** `employees.lifecycle_version` in PostgreSQL—if a newer lifecycle transition occurred (`employees.lifecycle_version != task.expected_lifecycle_version`), marks the stale task `SUPERSEDED` and triggers reconciliation to align Keycloak with the latest `employees.account_status`. *(Local PostgreSQL `account_status` + `ACT-IDN-004` denial is strictly ACID-guaranteed; Keycloak convergence is eventually consistent and self-reconciling.)*
+- **`StoreSwitchRecoveryJob`** (`@Scheduled`): Drives unresolved `preferred_store_switch_attempts` forward (`P11-DEC-04`).
+- **Restricted Initial `super_admin` Bootstrap (`P11-DEC-09`)**: One-shot administrative runner/CLI (`--app.bootstrap.super-admin.enabled=true`) reading secret-managed identity/credentials (zero public REST endpoints, zero Flyway seeds, zero hardcoded identities/passwords). **Deterministic lock order**: acquires global `'identity-access:initial-super-admin-bootstrap'` advisory lock **first**, then `(iss, sub)` advisory lock **second**; checks `identity_access.system_bootstrap_state` (idempotent no-op if matching `(iss, sub)` is already recorded; aborts for any different identity even if existing admins are `INACTIVE`), checks `customers` exclusivity, and inserts `employees` (`ACTIVE`) + `global_role_assignments` (`super_admin`) + `system_bootstrap_state` + `employee_lifecycle_audit_log` (`BOOTSTRAP_CREATED`) in one TX.
+
+### 2.3 Module 2: Customer Garage Module (`customers.id`-Scoped)
+
+- **ACT-IDN-005**: Save Customer Vehicle to Virtual Garage (`POST /api/v1/identity/garage/vehicles`, CUSTOMER) | SLO: < 40 ms.
+- **ACT-IDN-006**: Query Customer Garage Vehicles (`GET /api/v1/identity/garage/vehicles`, CUSTOMER) | SLO: < 25 ms.
+- **ACT-IDN-007**: Remove Vehicle from Garage (`DELETE /api/v1/identity/garage/vehicles/{id}`, CUSTOMER) | Soft delete | SLO: < 30 ms.

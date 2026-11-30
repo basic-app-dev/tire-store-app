@@ -1,19 +1,47 @@
 /** @type {const} */
 const automotiveTokens = {
   colors: {
-    // Asphalt & Vulcanized Rubber (Primary Dark Scales)
+    // CarZoneAuto Brand Maroon (Primary Accent)
+    maroon: {
+      50: '#fdf2f4',
+      100: '#fbe6ea',
+      200: '#f5ccd5',
+      300: '#eca3b3',
+      400: '#df6f88',
+      500: '#c83e5d',
+      600: '#9e1b36',
+      700: '#7d1128', // CarZoneAuto primary maroon
+      800: '#5e0b1d',
+      900: '#470917',
+      950: '#29030b',
+    },
+    // Obsidian & Carbon Black / Pure White Neutral Scales
+    obsidian: {
+      50: '#fafafa',
+      100: '#f4f4f5',
+      200: '#e4e4e7',
+      300: '#d4d4d8',
+      400: '#a1a1aa',
+      500: '#71717a',
+      600: '#52525b',
+      700: '#3f3f46',
+      800: '#27272a',
+      900: '#141414',
+      950: '#0a0a0a',
+    },
+    // Asphalt & Vulcanized Rubber (Legacy alias -> neutral black/slate)
     asphalt: {
-      50: '#f6f7f9',
-      100: '#eceff2',
-      200: '#d5dae2',
-      300: '#b1bccb',
-      400: '#8496ad',
-      500: '#627692',
-      600: '#4c5d77',
-      700: '#3d4b60',
-      800: '#242a35',
-      900: '#14171d',
-      950: '#0a0c0f', // deep vulcanized black
+      50: '#fafafa',
+      100: '#f4f4f5',
+      200: '#e4e4e7',
+      300: '#d4d4d8',
+      400: '#a1a1aa',
+      500: '#71717a',
+      600: '#52525b',
+      700: '#3f3f46',
+      800: '#27272a',
+      900: '#141414',
+      950: '#0a0a0a',
     },
     // Steel & Aluminum Alloy
     alloy: {

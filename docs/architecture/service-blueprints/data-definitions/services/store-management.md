@@ -30,11 +30,15 @@ erDiagram
 
 ## 2. Relational DDL Specifications (`store_management` Schema — **NOT EXECUTED**)
 
-### 2.1 Store Administration Tables (`P5-DEC-05`, `P5-DEC-06`, `P5-DEC-10`)
+### 2.0 Administrative Database Provisioning (Pre-Flyway, Admin Role Only — `P1-DEC-10`)
+> **Privilege Boundary**: Executed during administrative database provisioning (not by `store_management_migrator` or Flyway). Neither `store_management_migrator` nor `store_management_app` holds superuser or extension-creation privileges.
 ```sql
 CREATE EXTENSION IF NOT EXISTS postgis SCHEMA store_management;
 CREATE EXTENSION IF NOT EXISTS btree_gist SCHEMA store_management;
+```
 
+### 2.1 Store Administration Tables (`P5-DEC-05`, `P5-DEC-06`, `P5-DEC-10`)
+```sql
 CREATE TABLE store_management.store_branches (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     store_number VARCHAR(16) NOT NULL UNIQUE,

@@ -8,6 +8,6 @@ resources:
   - services/vehicle-product
   - services/notification
   - services/identity-access
-  - services/appointment
   - services/store-management
-  - web
+  - frontend/customer-web
+  - frontend/employee-web

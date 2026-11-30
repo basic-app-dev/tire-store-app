@@ -11,9 +11,9 @@ SERVICES=(
   "vehicle-product"
   "notification"
   "identity-access"
-  "appointment"
   "store-management"
-  "web"
+  "customer-web"
+  "employee-web"
 )
 
 if ! docker info >/dev/null 2>&1; then
@@ -26,7 +26,11 @@ fi
 echo "==> Ensuring Docker images have tag ':${TAG}' and loading into kind cluster '${CLUSTER_NAME}'..."
 
 for svc in "${SERVICES[@]}"; do
-  src_img="tire-store/${svc}:latest"
+  if [ "${svc}" = "customer-web" ] || [ "${svc}" = "employee-web" ]; then
+    src_img="tire-store/${svc}:local"
+  else
+    src_img="tire-store/${svc}:latest"
+  fi
   target_img="tire-store/${svc}:${TAG}"
 
   if ! docker image inspect "${target_img}" >/dev/null 2>&1; then

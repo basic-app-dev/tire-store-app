@@ -11,9 +11,9 @@ SERVICES=(
   "vehicle-product"
   "notification"
   "identity-access"
-  "appointment"
   "store-management"
-  "web"
+  "customer-web"
+  "employee-web"
 )
 
 echo "=============================================================="

@@ -24,10 +24,14 @@ All workloads are deployed into a dedicated, isolated namespace: `tire-store`.
 ┌───────────────────────────────────▼────────────────────────────────────┐
 │ Namespace: tire-store (Business Applications & Frontend)               │
 │                                                                        │
-│   HTTPRoute: tire-store-backend-routes (Routes 8 service path prefixes)│
+│   HTTPRoute: tire-store-backend-routes (Routes 7 service path prefixes)│
+│   HTTPRoute: tire-store-frontend-routes                                │
+│     - customer.tire-store.localhost -> customer-web (Port 3000)        │
+│     - employee.tire-store.localhost -> employee-web (Port 3001)        │
 │                                                                        │
-│   Frontend:                                                            │
-│     - Deployment/Service: web (Port 3000)                              │
+│   Frontend (Native mobile apps do NOT deploy in Kubernetes):           │
+│     - Deployment/Service: customer-web (Port 3000)                     │
+│     - Deployment/Service: employee-web (Port 3001)                     │
 │                                                                        │
 │   Backend Microservices (Spring Boot):                                 │
 │     - Deployment/Service: automotive-operations (Port 8091)            │
@@ -36,7 +40,6 @@ All workloads are deployed into a dedicated, isolated namespace: `tire-store`.
 │     - Deployment/Service: vehicle-product      (Port 8094)            │
 │     - Deployment/Service: notification         (Port 8095)            │
 │     - Deployment/Service: identity-access      (Port 8096)            │
-│     - Deployment/Service: appointment          (Port 8097)            │
 │     - Deployment/Service: store-management     (Port 8098)            │
 └────────────────────────────────────────────────────────────────────────┘
 ```

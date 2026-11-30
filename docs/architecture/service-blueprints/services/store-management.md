@@ -41,7 +41,7 @@ store-management (Port 8098)
 
 ### 3.1 Module 1: Store Administration
 - **ACT-STR-001**: Search Nearby Stores by GPS Radius (`GET /api/v1/stores/nearby`, PostGIS `ST_DWithin` / `ST_Distance`) | SLO: < 25 ms.
-- **ACT-STR-002**: Get Store Profile & Amenities (`GET /api/v1/stores/{id}`) | SLO: < 20 ms.
+- **ACT-STR-002**: Get Store Profile & Amenities (`GET /api/v1/stores/{id}`) | Authoritative store existence & `is_active` check for `identity-access` preferred-store validation (`P11-DEC-03`) | SLO: < 20 ms.
 - **ACT-STR-003**: Query Store Operating Hours, Timezone & Calendar Exceptions (`GET /api/v1/stores/{id}/hours`) | SLO: < 20 ms.
 - **ACT-STR-004**: Register New Branch Location (`POST /api/v1/stores/admin/stores`) | SLO: < 120 ms.
 - **ACT-STR-005**: Update Branch Operating Intervals (`PUT /api/v1/stores/admin/stores/{id}/hours`) | SLO: < 50 ms.

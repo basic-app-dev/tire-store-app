@@ -13,9 +13,9 @@ DEPLOYMENTS=(
   "vehicle-product"
   "notification"
   "identity-access"
-  "appointment"
   "store-management"
-  "web"
+  "customer-web"
+  "employee-web"
 )
 
 echo "==> Tracking deployment rollouts in namespace '${NAMESPACE}' (timeout: ${TIMEOUT})..."

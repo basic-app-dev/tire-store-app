@@ -4,7 +4,7 @@
 > **Baseline Git HEAD**: `d6fa083cc00122b5ce32db9d16507fa54f09bca4`
 > **System Boundaries**: 7 Target Standalone Spring Boot Microservices (`appointment` merged into `store-management` per `P5-DEC-01`, port 8097 retired), Next.js 14+ Web Portal, Expo Mobile App, Apache APISIX Gateway
 > **Consolidated Domain Modules**: 17 Substantive Domain Modules (Store Administration, Bay Scheduling, Appointment Management consolidated in `store-management`)
-> **Operational Activities**: Exactly 109 Cataloged Business Operations (Preserving 99 original activities + 10 reconciled additions)
+> **Operational Activities**: Exactly 118 Cataloged Business Operations (`ACT-IDN-008`..`016` added per `P11-DEC-01`–`P11-DEC-10`)
 
 ---
 
@@ -46,9 +46,9 @@ Domain A: Automotive Services           Domain B: Used-Car Sales            Doma
 | **`vehicle-sales`** | 8093 | Used-Vehicle Sales Deals, Deposits & Sales Sagas | Sales Pipeline & Deal Management, Vehicle Sales Saga & Contracting | 7 | PostgreSQL (deals, sales contracts, trade-ins) |
 | **`vehicle-product`** | 8094 | VIN-Specific Vehicle Inventory, Condition & Public Listings | Vehicle Inventory & Condition, Vehicle Merchandising & Listing | 10 | PostgreSQL (VIN vehicles, inspections, photo metadata) |
 | **`notification`** | 8095 | Multi-Channel Message Delivery, Templates & Preferences | Messaging & Multi-Channel Delivery, Notification Governance & Preferences | 9 | PostgreSQL (templates, delivery logs) + RabbitMQ Consumer |
-| **`identity-access`** | 8096 | User Profiles, Store-Scoped RBAC & Customer Virtual Garage | Identity & Access Management (IAM), Customer Garage | 7 | PostgreSQL (profiles, store role assignments, garage vehicles) |
+| **`identity-access`** | 8096 | Separated Customer & Employee Profiles, Provisioning & Lifecycle, Preferred Store, RBAC, Customer Garage | Identity & Access Management (IAM), Customer Garage | 16 | PostgreSQL (customers, employees, provisioning/lifecycle/switch attempts, role assignments, garage) |
 | **`store-management`** | 8098 | Store Administration, GiST Bay Scheduling & Customer Appointments *(absorbs retired `appointment` :8097)* | Store Administration, Bay Scheduling, Appointment Management | 23 | PostgreSQL + PostGIS (stores, hours, closures, bays, GiST holds, appointments) |
-| **TOTAL** | — | **7 Target Standalone Services** | **17 Substantive Modules** | **109** | **Strict single database ownership; zero cross-database queries** |
+| **TOTAL** | — | **7 Target Standalone Services** | **17 Substantive Modules** | **118** | **Strict single database ownership; zero cross-database queries** |
 
 ---
 
@@ -56,11 +56,11 @@ Domain A: Automotive Services           Domain B: Used-Car Sales            Doma
 
 1. **Independent Build & Runtime**: Each of the 7 target services (`appointment` merged into `store-management` per `P5-DEC-01`) is an independent Gradle Kotlin DSL project (`backend/services/*`) with its own wrapper and dependencies. No shared root Gradle project or cross-service `project(":")` dependencies exist.
 2. **Strict Entity Ownership & Zero Cross-Database SQL**: Each microservice owns its dedicated PostgreSQL database schema and Flyway migrations (`db/migration/V*.sql`). Direct cross-database joins, shared tables, foreign keys, or cross-service JPA entities are strictly forbidden. Inter-service interaction occurs exclusively via REST (OpenAPI) or RabbitMQ domain events.
-3. **No Direct Client Database Access**: Next.js (`apps/web`) and Expo (`apps/mobile`) communicate exclusively via Apache APISIX Gateway (`http://api.tirestore.local:8090`) or backend REST endpoints.
+3. **No Direct Client Database Access**: Next.js (`apps/customer-web`, `apps/employee-web`) and Expo (`apps/customer-mobile`, `apps/employee-mobile`) communicate exclusively via Apache APISIX Gateway (`http://api.tirestore.local:8090`) or backend REST endpoints, and never import internal source code from another frontend app.
 4. **Apache APISIX Role Boundary**: APISIX acts strictly as a reverse proxy, TLS termination layer, client JWT validator, and rate limiter. **APISIX is never a Saga orchestrator.**
 5. **Physical Inventory vs. Allocation Invariant**:
    - Reserving stock on checkout initiation increments `quantity_reserved`.
    - Payment authorization/capture transitions `quantity_reserved` $\to$ `quantity_allocated`. **`quantity_on_hand` remains unchanged!**
    - `quantity_on_hand` and `quantity_allocated` decrement **strictly upon physical fulfillment handover** (customer pickup PIN verification or work order installation completion via `ACT-PRD-031`).
-6. **Single-Store Selection & Cart Invariant (`P5-DEC-02`, supersedes multi-store checkout)**: Customers must select one store before browsing or adding items; every cart (`cart:account:{user_id}`) and checkout is scoped to one `store_id`. Changing stores requires explicit customer confirmation and an atomic version-checked cart reset.
+6. **Mandatory Preferred Store, Single-Store Cart & Account Separation (`P5-DEC-02`, `P11-DEC-01`–`05`)**: Customer and employee accounts are strictly separated (`customers`, `employees`) using application-owned UUIDs mapped from `(identity_issuer, identity_subject)`. Customers must select one active `preferred_store_id` before accessing shopping functionality (no silent nearest-store or hardcoded default); every cart (`cart:account:{customer_id}`) and checkout is scoped to that `store_id`. Switching preferred stores is coordinated via durable `preferred_store_switch_attempts` and `cart:switch-lock:{customer_id}` fencing.
 7. **Service Package-by-Layer Code Convention**: Spring Boot services organize internal code under `com.tirestore.{service}.{module}.{layer}` (`controller`, `service`, `repository`, `model`, `dto`, `event`), preventing architectural erosion.

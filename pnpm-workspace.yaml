@@ -1,4 +1,6 @@
 packages:
-  - 'apps/*'
+  - 'apps/customer-web'
+  - 'apps/employee-web'
+  - 'apps/customer-mobile'
+  - 'apps/employee-mobile'
   - 'packages/*'
-

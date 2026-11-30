@@ -10,7 +10,7 @@
 | Data Category | Primary Datastore | Operational TTL | Business Retention | Archival & Purge Mechanism |
 | :--- | :--- | :--- | :--- | :--- |
 | **Guest Shopping Carts** | Redis | Retired in V1 (`P4-DEC-01`) | None | No anonymous/guest carts in V1; authentication required |
-| **Authenticated Account Carts** | Redis | 7 days inactivity (`cart:account:{user_id}`) | None | Native Redis TTL expiration refreshed on mutation; `cart:mut:{user_id}:{mutation_id}` dedupe TTL 24h |
+| **Authenticated Account Carts** | Redis | 7 days inactivity (`cart:account:{customer_id}`) | None | Native Redis TTL expiration refreshed on mutation; `cart:mut:{customer_id}:{mutation_id}` dedupe TTL 24h |
 | **Stock Reservations (Holds)**| PostgreSQL | 10 minutes (`P3-DEC-07`) | 24 hours | `ReservationJanitorJob` marks EXPIRED; purged after 24h |
 | **Bay Reservations (Holds)** | PostgreSQL | 10 minutes (`P5-DEC-08`) | 24 hours (non-destructive history retained) | In-TX expired-hold retirement (`APT-16`) + `BayReservationJanitorJob` marks `EXPIRED`; never deleted |
 | **VIN Deposit Sales Holds** | PostgreSQL | 72 hours | 30 days | `VinHoldJanitorJob` releases hold; retained for deal history |

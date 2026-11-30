@@ -1,0 +1,24 @@
+{
+  "expo": {
+    "name": "Apex Tire Employee",
+    "slug": "tire-store-employee-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "tirestore-employee",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.apextire.employee"
+    },
+    "android": {
+      "package": "com.apextire.employee"
+    },
+    "web": {
+      "bundler": "metro"
+    },
+    "plugins": [
+      "expo-router"
+    ]
+  }
+}

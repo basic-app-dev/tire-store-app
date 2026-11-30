@@ -40,15 +40,16 @@ Master Business Workflows
   5. Search engine returns matching tires with MSRP and real-time branch availability.
 - **Activities Involved**: `ACT-PRD-003`, `ACT-PRD-004`, `ACT-PRD-001`, `ACT-IDN-005`.
 
-### WF-02: Authenticated Single-Store Cart, Targeted SSE & Store-Switch Reset (`P4-DEC-01`, `P4-DEC-06`, `P5-DEC-02`, `P5-DEC-09`)
-- **Trigger**: Authenticated customer (Keycloak JWT `sub`) selects a store (`store_id`), adds/updates items in `cart:account:{user_id}`, or opens the cart/slot view across Web/Android/iOS.
-- **Participating Services**: `automotive-operations` (:8091), `automotive-product` (:8092), `store-management` (:8098).
+### WF-02: Mandatory Preferred Store, Authenticated Single-Store Cart, Targeted SSE & Store-Switch Reset (`P4-DEC-01`, `P4-DEC-06`, `P5-DEC-02`, `P5-DEC-09`, `P11-DEC-03`, `P11-DEC-04`, `P11-DEC-05`)
+- **Trigger**: Authenticated customer (OIDC `(iss, sub)` resolved to application `customer_id`) completes preferred-store onboarding (`PUT /api/v1/identity/customers/me/preferred-store`), adds/updates items in `cart:account:{customer_id}`, switches preferred stores, or opens the cart/slot view across Web/Android/iOS.
+- **Participating Services**: `identity-access` (:8096), `automotive-operations` (:8091), `automotive-product` (:8092), `store-management` (:8098).
 - **Sequence**:
-  1. Customer selects one store (`store_id`). Client calls `POST /api/v1/automotive/operations/cart/items` with `expected_version`, `mutation_id`, `store_id`, `(item_type, item_id)`, and `selected_vehicle` (required on first `SERVICE` line; single vehicle per cart per `P5-DEC-03`).
-  2. Adding an item from a different `store_id` when the cart is populated returns `409 STORE_MISMATCH_CONFIRM_RESET`; switching stores requires explicit confirmation via `POST /cart/switch-store` (honoring active checkout locks).
-  3. Active authenticated SSE connections (`GET /events/stream`) receive `CART_UPDATED`, `INVENTORY_AVAILABILITY_CHANGED`, `PHYSICAL_PRODUCT_PRICE_CHANGED`, `STORE_SERVICE_PRICE_CHANGED`, and `SERVICE_SLOT_AVAILABILITY_CHANGED` (scoped by `(store_id, date_window, duration)`).
-  4. On reconnect, page focus, or `POST /cart/validate`, client fetches authoritative Redis cart, `automotive-product` batch prices/balances, and `store-management` advisory slots.
-- **Activities Involved**: `ACT-OPS-017`, `ACT-OPS-019`, `ACT-PRD-006`, `ACT-PRD-023`, `ACT-APT-001`.
+  1. Customer authenticates and retrieves `GET /api/v1/identity/customers/me` (`ACT-IDN-009`). If `preferred_store_id IS NULL` (`ONBOARDING_INCOMPLETE`) or `INACTIVE`, client requires selecting an active store via `ACT-STR-001`..`003` and `ACT-IDN-010` before shopping endpoints are unlocked.
+  2. Client calls `POST /api/v1/automotive/operations/cart/items` with `expected_version`, `mutation_id`, `store_id` (validated against `preferred_store_id`), `(item_type, item_id)`, and `selected_vehicle` (required on first `SERVICE` line; single vehicle per cart per `P5-DEC-03`).
+  3. Switching preferred stores with a populated cart requires explicit confirmation and executes `ACT-IDN-010` $\to$ `store-management` active check $\to$ `POST /api/v1/automotive/operations/cart/switch-store` (honoring active checkout locks) $\to$ optimistic versioned update of `customers.preferred_store_id`.
+  4. Active authenticated SSE connections (`GET /events/stream`) receive `CART_UPDATED`, `INVENTORY_AVAILABILITY_CHANGED`, `PHYSICAL_PRODUCT_PRICE_CHANGED`, `STORE_SERVICE_PRICE_CHANGED`, and `SERVICE_SLOT_AVAILABILITY_CHANGED` (scoped by `(store_id, date_window, duration)`).
+  5. On reconnect, page focus, or `POST /cart/validate`, client fetches authoritative Redis cart, `automotive-product` batch prices/balances, and `store-management` advisory slots.
+- **Activities Involved**: `ACT-IDN-009`, `ACT-IDN-010`, `ACT-OPS-017`, `ACT-OPS-019`, `ACT-PRD-006`, `ACT-PRD-023`, `ACT-APT-001`.
 
 ### WF-03: Single-Store Unified Checkout & Separate Internal Fulfillment (`P5-DEC-02`, `P5-DEC-04` — Supersedes Multi-Store Checkout)
 - **Trigger**: Authenticated customer selects Proceed to Checkout for their single-store cart (physical-only, service-only, or mixed).

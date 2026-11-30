@@ -71,8 +71,9 @@ A single mixed checkout (`POST /checkout/sessions`) triggers an internal fan-out
 | **ACT-APT-010** | Redeem Schedule-Later Token | Tier 2 | Write | 8 RPS | 100 ms | Unscheduled entitlement only |
 | **ACT-STR-001** | Search Nearby Stores | Tier 1 | Read | 150 RPS | 25 ms | PostGIS ST_DWithin radius |
 | **ACT-STR-007** | Reserve Service Bay | Tier 1 | Write | 30 RPS | 45 ms | PostgreSQL GiST range lock |
-| **ACT-IDN-001** | Authenticate User & Issue JWT | Tier 1 | Read | 80 RPS | 35 ms | Keycloak token verification |
-| **ACT-IDN-005** | Save Vehicle to Garage | Tier 2 | Write | 15 RPS | 40 ms | Linked to customer user_id |
+| **ACT-IDN-001** | Synchronize Authenticated Customer Profile | Tier 1 | Write | 80 RPS | 45 ms | Keycloak `sub` + advisory-lock exclusivity |
+| **ACT-IDN-005** | Save Vehicle to Garage | Tier 2 | Write | 15 RPS | 40 ms | Linked to `customers(id)` |
+| **ACT-IDN-010** | Set / Switch Customer Preferred Store | Tier 2 | Write | 30 RPS | 85 ms | Store validation + cart switch coordination |
 | **ACT-NOT-003** | Dispatch Transactional SMS | Tier 4 | Async | 60 Msg/s | Latency $\le 3\text{s}$ | Zero drop, DLQ retry |
 
 ---

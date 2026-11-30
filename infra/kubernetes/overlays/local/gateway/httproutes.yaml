@@ -59,8 +59,8 @@ spec:
             type: PathPrefix
             value: /api/v1/appointments
       backendRefs:
-        - name: appointment
-          port: 8097
+        - name: store-management
+          port: 8098
     - matches:
         - path:
             type: PathPrefix
@@ -68,3 +68,32 @@ spec:
       backendRefs:
         - name: store-management
           port: 8098
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: tire-store-frontend-routes
+  namespace: tire-store
+  labels:
+    app.kubernetes.io/name: tire-store-frontend-routes
+    app.kubernetes.io/part-of: tire-store
+spec:
+  parentRefs:
+    - name: tire-store-api-gateway
+      namespace: ingress-apisix
+      sectionName: http
+  rules:
+    - matches:
+        - headers:
+            - name: Host
+              value: customer.tire-store.localhost
+      backendRefs:
+        - name: customer-web
+          port: 3000
+    - matches:
+        - headers:
+            - name: Host
+              value: employee.tire-store.localhost
+      backendRefs:
+        - name: employee-web
+          port: 3001

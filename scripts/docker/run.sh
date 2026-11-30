@@ -5,19 +5,24 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../lib/common.sh"
 
 if [ $# -lt 1 ]; then
-  log_error "Usage: $0 <service-name|web> [--background|-b]"
+  log_error "Usage: $0 <service-name|customer-web|employee-web|frontend> [--background|-b]"
   exit 1
 fi
 
 TARGET="$1"
 shift
 
+if [ "${TARGET}" = "frontend" ]; then
+  "${SCRIPT_DIR}/run.sh" customer-web "$@"
+  "${SCRIPT_DIR}/run.sh" employee-web "$@"
+  exit 0
+fi
+
 BACKGROUND=false
 if [ "${1:-}" = "--background" ] || [ "${1:-}" = "-b" ]; then
   BACKGROUND=true
 fi
 
-# Port mappings
 declare -A PORTS=(
   ["automotive-operations"]="8091"
   ["automotive-product"]="8092"
@@ -25,19 +30,23 @@ declare -A PORTS=(
   ["vehicle-product"]="8094"
   ["notification"]="8095"
   ["identity-access"]="8096"
-  ["appointment"]="8097"
   ["store-management"]="8098"
-  ["web"]="3000"
+  ["customer-web"]="3000"
+  ["employee-web"]="3001"
 )
 
 if [ -z "${PORTS[${TARGET}]:-}" ]; then
-  log_error "Unknown target '${TARGET}'. Valid targets: ${!PORTS[*]}"
+  log_error "Unknown target '${TARGET}'. Valid targets: ${!PORTS[*]} frontend"
   exit 1
 fi
 
 PORT="${PORTS[${TARGET}]}"
 CONTAINER_NAME="tire-store-${TARGET}"
-IMAGE_NAME="tire-store/${TARGET}:latest"
+if [ "${TARGET}" = "customer-web" ] || [ "${TARGET}" = "employee-web" ]; then
+  IMAGE_NAME="tire-store/${TARGET}:local"
+else
+  IMAGE_NAME="tire-store/${TARGET}:latest"
+fi
 
 run_docker() {
   if groups | grep -qw docker; then
@@ -47,19 +56,16 @@ run_docker() {
   fi
 }
 
-# 1. Check if container is already running
 if run_docker ps --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
   log_warn "Container '${CONTAINER_NAME}' is already running on port ${PORT}."
   exit 0
 fi
 
-# 2. Check if a stopped container with the same name exists
 if run_docker ps -a --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
   log_info "Removing stopped container '${CONTAINER_NAME}'..."
   run_docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
 fi
 
-# 3. Check for port conflict with an unrelated process on host
 if is_port_in_use "${PORT}"; then
   OCC_PID=$(get_port_pid "${PORT}")
   log_error "Host port ${PORT} is occupied by PID ${OCC_PID}. Refusing to start container '${CONTAINER_NAME}'."

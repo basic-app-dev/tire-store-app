@@ -14,9 +14,11 @@
 | **`vehicle-product`** | VIN-specific inventory | `8094` | `backend/services/vehicle-product/Dockerfile` | `backend/services/vehicle-product` | `tire-store/vehicle-product:latest` |
 | **`notification`** | SMS, Email, Push dispatch | `8095` | `backend/services/notification/Dockerfile` | `backend/services/notification` | `tire-store/notification:latest` |
 | **`identity-access`** | Users, roles, Keycloak OIDC | `8096` | `backend/services/identity-access/Dockerfile` | `backend/services/identity-access` | `tire-store/identity-access:latest` |
-| **`appointment`** | Scheduling, booking lifecycle | `8097` | `backend/services/appointment/Dockerfile` | `backend/services/appointment` | `tire-store/appointment:latest` |
-| **`store-management`** | Branches, service bays | `8098` | `backend/services/store-management/Dockerfile` | `backend/services/store-management` | `tire-store/store-management:latest` |
-| **`web`** | Next.js 14 Web storefront | `3000` | `apps/web/Dockerfile` | `.` *(Monorepo Root)* | `tire-store/web:latest` |
+| **`store-management`** | Branches, service bays, appointments | `8098` | `backend/services/store-management/Dockerfile` | `backend/services/store-management` | `tire-store/store-management:latest` |
+| **`customer-web`** | Next.js 14 Customer Web storefront | `3000` | `apps/customer-web/Dockerfile` | `.` *(Monorepo Root)* | `tire-store/customer-web:local` |
+| **`employee-web`** | Next.js 14 Employee/Manager Portal | `3001` | `apps/employee-web/Dockerfile` | `.` *(Monorepo Root)* | `tire-store/employee-web:local` |
+| **`customer-mobile-dev`** | Expo Metro Dev Server (profile `mobile-dev`) | `8081` | — *(dev-only `node:20-alpine`)* | `.` *(Monorepo Root)* | — |
+| **`employee-mobile-dev`** | Expo Metro Dev Server (profile `mobile-dev`) | `8082` | — *(dev-only `node:20-alpine`)* | `.` *(Monorepo Root)* | — |
 
 ---
 

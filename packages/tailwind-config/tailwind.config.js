@@ -9,14 +9,17 @@ module.exports = {
       colors: {
         ...automotiveTokens.colors,
         brand: {
-          DEFAULT: automotiveTokens.colors.raceRed[600],
-          dark: automotiveTokens.colors.raceRed[700],
-          light: automotiveTokens.colors.raceRed[500],
+          DEFAULT: automotiveTokens.colors.maroon[700],
+          dark: automotiveTokens.colors.maroon[800],
+          light: automotiveTokens.colors.maroon[600],
+          muted: automotiveTokens.colors.maroon[50],
         },
         surface: {
-          dark: automotiveTokens.colors.asphalt[900],
-          darker: automotiveTokens.colors.asphalt[950],
-          card: automotiveTokens.colors.asphalt[800],
+          light: '#ffffff',
+          muted: automotiveTokens.colors.obsidian[100],
+          dark: automotiveTokens.colors.obsidian[900],
+          darker: automotiveTokens.colors.obsidian[950],
+          card: automotiveTokens.colors.obsidian[800],
         },
       },
       fontFamily: automotiveTokens.fontFamily,

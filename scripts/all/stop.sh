@@ -11,7 +11,6 @@ SERVICES=(
   "vehicle-product"
   "notification"
   "identity-access"
-  "appointment"
   "store-management"
 )
 
@@ -19,10 +18,10 @@ echo "=============================================================="
 echo "🛑 Stopping Full Tire Store Platform"
 echo "=============================================================="
 
-# Stop web frontend
-"${SCRIPT_DIR}/../web/stop.sh"
+# Stop all 4 frontend apps
+"${SCRIPT_DIR}/../frontend/stop-all.sh"
 
-# Stop 8 microservices
+# Stop 7 microservices
 for SVC in "${SERVICES[@]}"; do
   "${SCRIPT_DIR}/../${SVC}/stop.sh"
 done

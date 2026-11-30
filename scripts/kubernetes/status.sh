@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-CLUSTER_NAME="tire-store-local"
-CONTEXT="kind-${CLUSTER_NAME}"
-NAMESPACE="tire-store"
+ENV="${1:-local}"
+case "${ENV}" in
+  local) CONTEXT="kind-tire-store-local"; NAMESPACE="tire-store" ;;
+  staging) CONTEXT="${KUBE_CONTEXT:-}"; NAMESPACE="tire-store-staging" ;;
+  production) CONTEXT="${KUBE_CONTEXT:-}"; NAMESPACE="tire-store-prod" ;;
+  *)
+    echo "Usage: $0 [local|staging|production]" >&2
+    exit 1
+    ;;
+esac
 
-echo "==> Kubernetes Status for '${CLUSTER_NAME}' in namespace '${NAMESPACE}':"
+echo "==> Kubernetes Status for '${ENV}' in namespace '${NAMESPACE}':"
 echo ""
 echo "--- Deployments ---"
 kubectl get deployments -n "${NAMESPACE}" --context "${CONTEXT}" -o wide

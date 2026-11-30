@@ -13,9 +13,9 @@ declare -A PORTS=(
   ["vehicle-product"]="8094"
   ["notification"]="8095"
   ["identity-access"]="8096"
-  ["appointment"]="8097"
   ["store-management"]="8098"
-  ["web"]="3000"
+  ["customer-web"]="3000"
+  ["employee-web"]="3001"
 )
 
 run_docker() {
@@ -31,19 +31,17 @@ check_target_health() {
   local port="${PORTS[${svc}]}"
   local container_name="tire-store-${svc}"
 
-  # 1. Check if container is running
   if ! run_docker ps --format '{{.Names}}' | grep -q "^${container_name}$"; then
     printf "⚪ %-25s | %-6s | STOPPED (Container not running)\n" "${svc}" "${port}"
     return 1
   fi
 
-  # 2. Check health based on service type
-  if [ "${svc}" = "web" ]; then
-    if curl -sSf --connect-timeout 2 --max-time 3 "http://localhost:3000" >/dev/null 2>&1; then
+  if [ "${svc}" = "customer-web" ] || [ "${svc}" = "employee-web" ]; then
+    if curl -sSf --connect-timeout 2 --max-time 3 "http://localhost:${port}/" >/dev/null 2>&1; then
       printf "🟢 %-25s | %-6s | HEALTHY (HTTP 200 OK)\n" "${svc}" "${port}"
       return 0
     else
-      printf "🟡 %-25s | %-6s | UNHEALTHY (Container running, but HTTP not responding)\n" "${svc}" "${port}"
+      printf "🟡 %-25s | %-6s | UNHEALTHY (Container running, HTTP not responding)\n" "${svc}" "${port}"
       return 1
     fi
   else
@@ -53,7 +51,7 @@ check_target_health() {
       printf "🟢 %-25s | %-6s | HEALTHY (Actuator status: UP)\n" "${svc}" "${port}"
       return 0
     else
-      printf "🟡 %-25s | %-6s | UNHEALTHY (Container running, but Actuator not UP)\n" "${svc}" "${port}"
+      printf "🟡 %-25s | %-6s | UNHEALTHY (Container running, Actuator not UP)\n" "${svc}" "${port}"
       return 1
     fi
   fi
@@ -73,13 +71,16 @@ if [ "${TARGET}" = "all" ]; then
     "vehicle-product"
     "notification"
     "identity-access"
-    "appointment"
     "store-management"
-    "web"
+    "customer-web"
+    "employee-web"
   )
   for SVC in "${SERVICES[@]}"; do
     check_target_health "${SVC}" || true
   done
+elif [ "${TARGET}" = "frontend" ]; then
+  check_target_health "customer-web" || true
+  check_target_health "employee-web" || true
 else
   if [ -z "${PORTS[${TARGET}]:-}" ]; then
     log_error "Unknown service '${TARGET}'."

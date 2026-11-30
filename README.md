@@ -69,8 +69,10 @@ tire-store-app/
 
 | Workspace | Technology | Responsibility |
 | :--- | :--- | :--- |
-| **`apps/web`** | Next.js 14+ (App Router), Tailwind CSS | Customer storefront, tire catalog with ISR, checkout, and admin/manager portal. |
-| **`apps/mobile`** | Expo (React Native), Expo Router | Cross-platform mobile app (iOS/Android), camera barcode scanner for technicians, native push notifications. |
+| **`apps/customer-web`** | Next.js 14+ (App Router), Tailwind CSS | Customer storefront, store selection, tire/service catalog with ISR, checkout, and account portal (Port `3000`). |
+| **`apps/employee-web`** | Next.js 14+ (App Router), Tailwind CSS | Employee, store manager, and administrator operations portal (Port `3001`). |
+| **`apps/customer-mobile`** | Expo (React Native), Expo Router | Customer iOS and Android app (`com.apextire.customer`, Metro Port `8081`). |
+| **`apps/employee-mobile`** | Expo (React Native), Expo Router | Employee iOS and Android app (`com.apextire.employee`, Metro Port `8082`). |
 | **`packages/db`** | Supabase, Drizzle ORM, PostGIS | Database schema migrations, spatial functions, RLS policies, RPC procedures, and seed datasets. |
 | **`packages/types`** | TypeScript, Zod | Central type contracts, API request/response validation schemas, and domain types. |
 | **`packages/api-client`** | TanStack Query (React Query), Supabase JS | Unified data-fetching hooks, mutation handlers, and authentication helpers. |
@@ -78,7 +80,7 @@ tire-store-app/
 
 ### Strict Architectural Boundaries
 
-1. **No Direct Database Access in Client Apps**: `apps/web` and `apps/mobile` must **never** import `@tire-store/db` directly or execute raw SQL. All data interactions occur strictly via Supabase JS client and `@tire-store/api-client`.
+1. **No Direct Database Access in Client Apps**: `apps/customer-web`, `apps/employee-web`, `apps/customer-mobile`, and `apps/employee-mobile` must **never** import `@tire-store/db` directly or execute raw SQL. All data interactions occur strictly via Apache APISIX / backend REST APIs and `@tire-store/api-client`. No frontend app may import internal source code from another frontend app.
 2. **End-to-End Type Safety**: All form inputs, API payloads, and query filters validate against Zod schemas in `packages/types`. Unchecked `any` types are strictly forbidden.
 3. **Shared Business Logic**: Fitment calculations, cart arithmetic, tire sizing parsing, and appointment validation logic reside in shared packages, never duplicated between Web and Mobile.
 
@@ -89,8 +91,10 @@ tire-store-app/
 ```mermaid
 flowchart TD
     subgraph Clients["Frontend Clients"]
-        WEB["Next.js 14+ Web App\n(apps/web)\nCustomer & Admin Portal"]
-        MOB["Expo Mobile App\n(apps/mobile)\niOS & Android"]
+        CWEB["Customer Web\n(apps/customer-web :3000)"]
+        EWEB["Employee Web\n(apps/employee-web :3001)"]
+        CMOB["Customer Mobile\n(apps/customer-mobile :8081)"]
+        EMOB["Employee Mobile\n(apps/employee-mobile :8082)"]
     end
 
     subgraph Shared["Shared Monorepo Packages"]

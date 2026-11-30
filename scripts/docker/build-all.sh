@@ -11,7 +11,6 @@ SERVICES=(
   "vehicle-product"
   "notification"
   "identity-access"
-  "appointment"
   "store-management"
 )
 
@@ -32,13 +31,15 @@ for SVC in "${SERVICES[@]}"; do
   fi
 done
 
-log_info "--------------------------------------------------------"
-log_info "Building image: tire-store/web:latest"
-if "${SCRIPT_DIR}/build.sh" "web"; then
-  PASSED+=("web")
-else
-  FAILED+=("web")
-fi
+for APP in "customer-web" "employee-web"; do
+  log_info "--------------------------------------------------------"
+  log_info "Building image: tire-store/${APP}:local"
+  if "${SCRIPT_DIR}/build.sh" "${APP}"; then
+    PASSED+=("${APP}")
+  else
+    FAILED+=("${APP}")
+  fi
+done
 
 echo "=============================================================="
 echo "📊 Container Image Build Summary:"

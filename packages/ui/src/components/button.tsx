@@ -8,15 +8,15 @@ export const buttonVariants = cva(
     variants: {
       variant: {
         default:
-          'bg-amber-600 text-white hover:bg-amber-700 focus-visible:ring-amber-500 shadow-sm',
-        destructive: 'bg-red-600 text-white hover:bg-red-700 focus-visible:ring-red-500 shadow-sm',
+          'bg-brand text-white hover:bg-brand-dark focus-visible:ring-brand shadow-sm',
+        destructive: 'bg-maroon-900 text-white hover:bg-maroon-950 focus-visible:ring-maroon-700 shadow-sm',
         outline:
-          'border border-slate-300 bg-transparent hover:bg-slate-100 text-slate-800 dark:border-slate-700 dark:text-slate-100 dark:hover:bg-slate-800',
+          'border border-obsidian-300 bg-white hover:bg-obsidian-100 text-obsidian-950 dark:border-obsidian-700 dark:bg-obsidian-900 dark:text-white dark:hover:bg-obsidian-800',
         secondary:
-          'bg-slate-100 text-slate-900 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-50 dark:hover:bg-slate-700',
+          'bg-obsidian-900 text-white hover:bg-obsidian-800 dark:bg-white dark:text-obsidian-950 dark:hover:bg-obsidian-200',
         ghost:
-          'hover:bg-slate-100 text-slate-700 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-50',
-        link: 'text-amber-600 underline-offset-4 hover:underline dark:text-amber-400',
+          'hover:bg-obsidian-100 text-obsidian-700 hover:text-obsidian-950 dark:text-obsidian-300 dark:hover:bg-obsidian-800 dark:hover:text-white',
+        link: 'text-brand underline-offset-4 hover:underline dark:text-maroon-300',
       },
       size: {
         default: 'h-10 px-4 py-2',

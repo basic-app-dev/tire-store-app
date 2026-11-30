@@ -68,13 +68,18 @@ scripts/
 │   ├── stop.sh
 │   └── health.sh
 │
-├── web/                                # Port 3000 (Next.js 14 Web Frontend)
-│   ├── dev.sh                          # Start Next.js dev server (foreground or --background)
-│   ├── build.sh                        # Production Next.js build
-│   ├── test.sh                         # Test runner (Playwright E2E via --e2e)
-│   ├── lint.sh                         # Next.js ESLint runner
-│   ├── typecheck.sh                    # TypeScript verification
-│   └── stop.sh                         # Graceful shutdown of web server
+├── frontend/                           # 4 Independent Frontend Applications (3000, 3001, 8081, 8082)
+│   ├── start-customer-web.sh           # Port 3000 (@tire-store/customer-web)
+│   ├── stop-customer-web.sh
+│   ├── start-employee-web.sh           # Port 3001 (@tire-store/employee-web)
+│   ├── stop-employee-web.sh
+│   ├── start-customer-mobile.sh        # Port 8081 (@tire-store/customer-mobile)
+│   ├── stop-customer-mobile.sh
+│   ├── start-employee-mobile.sh        # Port 8082 (@tire-store/employee-mobile)
+│   ├── stop-employee-mobile.sh
+│   ├── start-all.sh                    # Start all 4 frontend dev servers
+│   ├── stop-all.sh                     # Stop all 4 frontend dev servers
+│   └── status.sh                       # Inspect all 4 frontend ports/PIDs
 │
 ├── docker/                             # Docker Container Tooling
 │   ├── build.sh                        # Build single container image
@@ -116,7 +121,7 @@ scripts/
     └── status.sh                       # Health and port inspection table
 ```
 
-> **Note on Mobile Applications**: Mobile application scripts (`apps/mobile`, Expo) are intentionally deferred until mobile build profiles and native device testing workflows are finalized.
+> **Mobile Development Servers**: `start-customer-mobile.sh` (8081) and `start-employee-mobile.sh` (8082) launch the independent Expo Metro development servers without launching emulators or native device installs.
 
 ---
 
@@ -162,26 +167,22 @@ Every script is executable from any working directory and automatically resolves
 ./scripts/automotive-product/stop.sh
 ```
 
-### B. Working with the Next.js Web Frontend
+### B. Working with the Frontend Applications (`scripts/frontend/`)
 
 ```bash
-# Start Next.js development server on http://localhost:3000 (foreground)
-./scripts/web/dev.sh
+# Start all 4 frontend dev servers (3000, 3001, 8081, 8082)
+./scripts/frontend/start-all.sh
 
-# Start Next.js in background
-./scripts/web/dev.sh --background
+# Start or stop a single frontend app (e.g. customer-web on http://localhost:3000)
+./scripts/frontend/start-customer-web.sh
+./scripts/frontend/start-employee-web.sh
+./scripts/frontend/status.sh
+./scripts/frontend/stop-all.sh
 
-# Run TypeScript type check
-./scripts/web/typecheck.sh
-
-# Run ESLint validation
-./scripts/web/lint.sh
-
-# Compile production build
-./scripts/web/build.sh
-
-# Stop background web process
-./scripts/web/stop.sh
+# Run TypeScript typecheck, lint, and production build via pnpm
+pnpm --filter @tire-store/customer-web typecheck
+pnpm --filter @tire-store/customer-web lint
+pnpm --filter @tire-store/customer-web build
 ```
 
 ### C. Full Platform Orchestration (`scripts/all/`)

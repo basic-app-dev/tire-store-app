@@ -13,7 +13,6 @@ SERVICES=(
   "vehicle-product:8094"
   "notification:8095"
   "identity-access:8096"
-  "appointment:8097"
   "store-management:8098"
 )
 
@@ -24,7 +23,7 @@ echo "=============================================================="
 printf "%-25s | %-6s | %-8s | %s\n" "SERVICE" "PORT" "PID" "HEALTH STATUS"
 echo "--------------------------+--------+----------+---------------------------------"
 
-# 1. Inspect 8 Spring Boot microservices
+# 1. Inspect 7 Spring Boot microservices
 for ENTRY in "${SERVICES[@]}"; do
   SVC="${ENTRY%%:*}"
   PORT="${ENTRY##*:}"
@@ -53,27 +52,7 @@ for ENTRY in "${SERVICES[@]}"; do
   fi
 done
 
-# 2. Inspect Web Frontend
-WEB_PID_FILE="$(get_pid_file "${REPO_ROOT}" "web")"
-WEB_PID=""
-if [ -f "${WEB_PID_FILE}" ]; then
-  WEB_PID=$(cat "${WEB_PID_FILE}" 2>/dev/null || true)
-fi
+# 2. Inspect Frontend Applications
+"${SCRIPT_DIR}/../frontend/status.sh"
 
-if [ -n "${WEB_PID}" ] && is_pid_alive "${WEB_PID}" && is_process_owned "${WEB_PID}" "next|node|pnpm"; then
-  if curl -sSf --connect-timeout 1 --max-time 2 "http://localhost:3000" >/dev/null 2>&1; then
-    printf "🟢 %-23s | %-6s | %-8s | RUNNING & HEALTHY (HTTP 200)\n" "web (Next.js)" "3000" "${WEB_PID}"
-  else
-    printf "🟡 %-23s | %-6s | %-8s | RUNNING (COMPILING / STARTING)\n" "web (Next.js)" "3000" "${WEB_PID}"
-  fi
-else
-  if is_port_in_use "3000"; then
-    OCC_PID=$(get_port_pid "3000")
-    printf "🔴 %-23s | %-6s | %-8s | PORT OCCUPIED BY UNKNOWN PROCESS\n" "web (Next.js)" "3000" "${OCC_PID}"
-  else
-    printf "⚪ %-23s | %-6s | %-8s | STOPPED\n" "web (Next.js)" "3000" "-"
-  fi
-fi
-
-echo "=============================================================="
 

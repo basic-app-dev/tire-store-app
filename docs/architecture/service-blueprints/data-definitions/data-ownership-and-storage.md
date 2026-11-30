@@ -20,7 +20,7 @@ Every piece of mutable business state has exactly one authoritative owning servi
 | **Stock Reservation (Hold)** | `automotive-product` | Branch Inventory | PostgreSQL | UUID (`stock_reservation_group.id`, `stock_reservation_line.id`) | Operations (Checkout Entry) | Local ACID | 10m TTL (`P3-DEC-07`) / Janitor Purge |
 | **Confirmed Allocation** | `automotive-product` | Branch Inventory | PostgreSQL | `(store_id, physical_product_id)` counter + line | Operations, Fulfillment | Local ACID | Until Partial/Full Handover |
 | **Inventory Operation Audit** | `automotive-product` | Branch Inventory | PostgreSQL (Unpartitioned) | UUID (`inventory_operation.operation_id`) | Staff, Audit | Immutable Exactly-Once | Operational Audit (`stock_movements` / transfers / quarantine `DEFERRED_BY_OWNER_V1`) |
-| **Active Shopping Cart** | `automotive-operations`| Cart & Checkout | Redis String JSON | `cart:account:{user_id}` (`cart_id`, `store_id`, `version`, `selected_vehicle`) | Web, Mobile, Operations | In-Memory / Lua Atomic | 7-day TTL (`P4-DEC-01`, `P5-DEC-02`) |
+| **Active Shopping Cart** | `automotive-operations`| Cart & Checkout | Redis String JSON | `cart:account:{customer_id}` (`cart_id`, `store_id`, `version`, `selected_vehicle`) | Web, Mobile, Operations | In-Memory / Lua Atomic | 7-day TTL (`P4-DEC-01`, `P5-DEC-02`, `P11-DEC-05`) |
 | **Commercial Order** | `automotive-operations`| Order & Fulfillment | PostgreSQL | UUID (`order_id`, single `store_id` per `P5-DEC-02`) | Customer, Staff, Accounting | Local ACID | 7 Years (Permanent) |
 | **Order Fulfillment Group** | *(Retired in V1 — `P5-DEC-04`)* | — | — | Single-store `orders` restored; physical vs service fulfillment separate internally | — | — | — |
 | **Order Line Snapshot** | `automotive-operations`| Order & Fulfillment | PostgreSQL | UUID (`order_line_id`) | Customer, Workshop, Invoicing| Immutable Snapshot | 7 Years |
@@ -43,7 +43,7 @@ Every piece of mutable business state has exactly one authoritative owning servi
 | **Vehicle Listing & Media** | `vehicle-product` | Merchandising | PostgreSQL + S3 | 17-char `vin` | Public Buyers, Web/Mobile | Eventual / CDN Cache | Until Vehicle SOLD |
 | **Vehicle Sales Deal** | `vehicle-sales` | Deal Pipeline | PostgreSQL | UUID (`deal_id`) | Customer, Finance Staff | Local ACID | Permanent |
 | **Vehicle Sales Contract** | `vehicle-sales` | Contracting | PostgreSQL + S3 | UUID (`contract_id`) | Customer, Legal, DMV | Immutable Digital Sign | 10 Years Legal Retention |
-| **User Profile & Identity** | `identity-access` | IAM | PostgreSQL | Keycloak `sub` UUID | Customer, Auth Gate | Strong Authoritative | Account Active |
+| **Customer & Employee Profiles, Roles & Preferred Store** | `identity-access` | IAM | PostgreSQL | Application-owned UUID (`customers.id`, `employees.id`) mapped from OIDC `(iss, sub)` | Customer, Employee, Auth Gate | Strong Authoritative | Account Active |
 | **Store-Scoped Staff Role** | `identity-access` | IAM | PostgreSQL | `(user_id, store_id, role)` | APISIX, Spring Security | Strong Authoritative | Assignment Active |
 | **Customer Virtual Garage** | `identity-access` | Customer Garage | PostgreSQL | UUID (`garage_vehicle_id`) | Customer, Fitment, Operations | Strong Authoritative | User Managed |
 | **Notification Template** | `notification` | Governance | PostgreSQL | String Code + Version | Operations, Appointment, Sales | Versioned Read | Permanent |

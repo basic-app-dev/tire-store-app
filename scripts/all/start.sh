@@ -11,7 +11,6 @@ SERVICES=(
   "vehicle-product:8094"
   "notification:8095"
   "identity-access:8096"
-  "appointment:8097"
   "store-management:8098"
 )
 
@@ -21,7 +20,7 @@ echo "=============================================================="
 
 START_FAILED=()
 
-# 1. Start all 8 Spring Boot microservices in background
+# 1. Start all 7 Spring Boot microservices in background
 for ENTRY in "${SERVICES[@]}"; do
   SVC="${ENTRY%%:*}"
   log_info "Starting ${SVC}..."
@@ -30,10 +29,10 @@ for ENTRY in "${SERVICES[@]}"; do
   fi
 done
 
-# 2. Start Next.js Web frontend in background
-log_info "Starting Next.js web storefront..."
-if ! "${SCRIPT_DIR}/../web/dev.sh" --background; then
-  START_FAILED+=("web")
+# 2. Start all 4 frontend development servers in background
+log_info "Starting all 4 frontend development servers..."
+if ! "${SCRIPT_DIR}/../frontend/start-all.sh"; then
+  START_FAILED+=("frontend")
 fi
 
 echo ""

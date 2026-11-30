@@ -1,0 +1,7 @@
+node_modules/
+.expo/
+.turbo/
+dist/
+*.tsbuildinfo
+expo-env.d.ts
+.env*.local

@@ -167,8 +167,9 @@ Each backend service is an independent Gradle project with its own filesystem bo
 | **`./scripts/<service>/run.sh`** | Starts an individual service (foreground by default, `--background` supported) | `./scripts/automotive-product/run.sh --background` |
 | **`./scripts/<service>/health.sh`** | Checks Spring Boot Actuator `/actuator/health` endpoint | `./scripts/automotive-product/health.sh` |
 | **`./scripts/<service>/stop.sh`** | Stops an individual service gracefully via verified PID | `./scripts/automotive-product/stop.sh` |
-| **`./scripts/web/dev.sh`** | Starts Next.js web application (foreground or `--background`) | `./scripts/web/dev.sh` |
-| **`./scripts/web/stop.sh`** | Stops background Next.js web application | `./scripts/web/stop.sh` |
+| **`./scripts/frontend/start-all.sh`** | Starts all 4 frontend dev servers (`customer-web`, `employee-web`, `customer-mobile`, `employee-mobile`) | `./scripts/frontend/start-all.sh` |
+| **`./scripts/frontend/stop-all.sh`** | Stops all 4 frontend dev servers | `./scripts/frontend/stop-all.sh` |
+| **`./scripts/frontend/status.sh`** | Inspects ports and PIDs for all 4 frontend apps | `./scripts/frontend/status.sh` |
 
 ---
 

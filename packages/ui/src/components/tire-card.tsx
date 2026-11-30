@@ -21,7 +21,7 @@ export function TireCard({ tire, onSelect, onAddToCart, isAddingToCart }: TireCa
   const sizeString = `${tire.width}/${tire.aspectRatio}R${tire.rimDiameter} ${tire.loadIndex}${tire.speedRating}`;
 
   return (
-    <Card className="group overflow-hidden transition-all duration-200 hover:shadow-md hover:border-amber-500/40 flex flex-col justify-between">
+    <Card className="group overflow-hidden transition-all duration-200 hover:shadow-md hover:border-brand/50 flex flex-col justify-between">
       <CardContent className="p-5">
         {/* Header Tags */}
         <div className="flex items-center justify-between mb-3">
@@ -29,7 +29,7 @@ export function TireCard({ tire, onSelect, onAddToCart, isAddingToCart }: TireCa
             {tire.season.replace('_', ' ')}
           </Badge>
           {tire.runFlat ? (
-            <Badge variant="warning" className="flex items-center gap-1 text-[10px]">
+            <Badge variant="brand" className="flex items-center gap-1 text-[10px]">
               <Zap className="h-3 w-3" /> Run-Flat
             </Badge>
           ) : null}
@@ -37,10 +37,10 @@ export function TireCard({ tire, onSelect, onAddToCart, isAddingToCart }: TireCa
 
         {/* Brand & Model */}
         <div className="mb-2">
-          <p className="text-xs font-semibold tracking-wider text-slate-500 uppercase">
+          <p className="text-xs font-semibold tracking-wider text-obsidian-500 uppercase">
             {tire.brand}
           </p>
-          <h4 className="text-base font-bold text-slate-900 dark:text-slate-100 group-hover:text-amber-600 transition-colors">
+          <h4 className="text-base font-bold text-obsidian-950 dark:text-white group-hover:text-brand transition-colors">
             {tire.model}
           </h4>
         </div>

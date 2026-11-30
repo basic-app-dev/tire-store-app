@@ -113,24 +113,6 @@ services:
       start_period: 15s
     restart: unless-stopped
 
-  appointment:
-    container_name: tire-store-appointment
-    image: tire-store/appointment:latest
-    build:
-      context: ../../backend/services/appointment
-      dockerfile: Dockerfile
-    ports:
-      - "8097:8097"
-    networks:
-      - tire-store-net
-    healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:8097/actuator/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 15s
-    restart: unless-stopped
-
   store-management:
     container_name: tire-store-store-management
     image: tire-store/store-management:latest
@@ -149,20 +131,84 @@ services:
       start_period: 15s
     restart: unless-stopped
 
-  web:
-    container_name: tire-store-web
-    image: tire-store/web:latest
+  customer-web:
+    container_name: tire-store-customer-web
+    image: tire-store/customer-web:local
     build:
       context: ../..
-      dockerfile: apps/web/Dockerfile
+      dockerfile: apps/customer-web/Dockerfile
+    environment:
+      - PORT=3000
+      - NEXT_PUBLIC_APP_ROLE=customer
+      - NEXT_PUBLIC_API_GATEWAY_URL=http://localhost:8080
+      - API_GATEWAY_INTERNAL_URL=http://automotive-operations:8091
     ports:
       - "3000:3000"
     networks:
       - tire-store-net
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:3000 >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/ >/dev/null || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 3
       start_period: 10s
     restart: unless-stopped
+
+  employee-web:
+    container_name: tire-store-employee-web
+    image: tire-store/employee-web:local
+    build:
+      context: ../..
+      dockerfile: apps/employee-web/Dockerfile
+    environment:
+      - PORT=3001
+      - NEXT_PUBLIC_APP_ROLE=employee
+      - NEXT_PUBLIC_API_GATEWAY_URL=http://localhost:8080
+      - API_GATEWAY_INTERNAL_URL=http://automotive-operations:8091
+    ports:
+      - "3001:3001"
+    networks:
+      - tire-store-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3001/ >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  # Development-only Expo Metro containers (explicitly opt in with: --profile mobile-dev)
+  # Native Android/iOS builds are NOT run in Linux containers (Xcode required for iOS).
+  customer-mobile-dev:
+    container_name: tire-store-customer-mobile-dev
+    profiles: ["mobile-dev"]
+    image: node:20-alpine
+    working_dir: /app
+    command: sh -c "corepack enable && pnpm --filter @tire-store/customer-mobile dev -- --host lan"
+    volumes:
+      - ../..:/app
+    environment:
+      - RCT_METRO_PORT=8081
+      - EXPO_PUBLIC_APP_ROLE=customer
+      - EXPO_PUBLIC_API_GATEWAY_URL=http://localhost:8080
+    ports:
+      - "8081:8081"
+    networks:
+      - tire-store-net
+
+  employee-mobile-dev:
+    container_name: tire-store-employee-mobile-dev
+    profiles: ["mobile-dev"]
+    image: node:20-alpine
+    working_dir: /app
+    command: sh -c "corepack enable && pnpm --filter @tire-store/employee-mobile dev -- --host lan"
+    volumes:
+      - ../..:/app
+    environment:
+      - RCT_METRO_PORT=8082
+      - EXPO_PUBLIC_APP_ROLE=employee
+      - EXPO_PUBLIC_API_GATEWAY_URL=http://localhost:8080
+    ports:
+      - "8082:8082"
+    networks:
+      - tire-store-net
