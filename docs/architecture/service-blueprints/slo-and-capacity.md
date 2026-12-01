@@ -88,7 +88,7 @@ A single mixed checkout (`POST /checkout/sessions`) triggers an internal fan-out
 - `X-Correlation-ID`: UUIDv4 passed across all service calls for distributed tracing.
 - `Idempotency-Key`: UUIDv4 mandatory on all mutating financial and reservation calls (`POST /checkout/sessions`, `POST /reservations`).
 - `Authorization`: `Bearer {JWT}` issued by Keycloak OIDC provider.
-- `X-Store-ID`: Contextual header for store-scoped staff roles (`shop_worker`, `store_manager`).
+- `X-Store-ID`: Contextual target store header for store-scoped staff operations (`shop_worker`, `store_manager`), **stripped at APISIX edge for untrusted clients and never trusted without JWT + `ACT-IDN-004` authorization verification** (`SEC-04`).
 
 ### 4.3 Unified Error Representation (RFC 7807)
 All errors return `application/problem+json` containing `type`, `title`, `status`, `detail`, `instance`, `code`, `timestamp`, and `correlation_id`.
