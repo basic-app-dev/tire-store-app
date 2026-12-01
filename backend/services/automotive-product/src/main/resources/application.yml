@@ -2,6 +2,32 @@ spring:
   application:
     name: automotive-product
 
+  datasource:
+    url: ${AUTOMOTIVE_PRODUCT_DB_URL}
+    username: ${AUTOMOTIVE_PRODUCT_DB_USERNAME}
+    password: ${AUTOMOTIVE_PRODUCT_APP_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+
+    hikari:
+      pool-name: automotive-product-pool
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 30000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        default_schema: automotive_product
+
+  sql:
+    init:
+      mode: never
+
 server:
   port: 8092
 
