@@ -4,7 +4,39 @@ networks:
   tire-store-net:
     driver: bridge
 
+volumes:
+  postgres-data:
+
 services:
+
+  postgres:
+    container_name: tire-store-postgres
+    image: imresamu/postgis:16-3.6.1-bookworm
+
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Required}
+      POSTGRES_DB: postgres
+
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+
+    networks:
+      - tire-store-net
+
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+    restart: unless-stopped
+
   automotive-operations:
     container_name: tire-store-automotive-operations
     image: tire-store/automotive-operations:latest
