@@ -1,0 +1,297 @@
+---
+# ============================================================
+# Database-level privileges
+# ============================================================
+
+- name: Inspect service database privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query: |
+      SELECT
+        has_database_privilege(
+          %(role)s, %(database)s, 'CONNECT'
+        ) AS can_connect,
+
+        has_database_privilege(
+          %(role)s, %(database)s, 'CREATE'
+        ) AS can_create,
+
+        has_database_privilege(
+          %(role)s, %(database)s, 'TEMP'
+        ) AS can_create_temp;
+    named_args:
+      role: "{{ item.name }}"
+      database: "{{ database.name }}"
+  loop:
+    - "{{ database.roles.migrator }}"
+    - "{{ database.roles.runtime }}"
+  register: database_privileges
+  changed_when: false
+  no_log: true
+
+- name: Assert service database privileges
+  ansible.builtin.assert:
+    that:
+      - item.query_result[0].can_connect
+      - not item.query_result[0].can_create
+      - not item.query_result[0].can_create_temp
+    fail_msg: >-
+      Role {{ item.item.name }} has incorrect database privileges.
+    success_msg: >-
+      Role {{ item.item.name }} passed database privilege verification.
+  loop: "{{ database_privileges.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+# ============================================================
+# Schema-level privileges
+# ============================================================
+
+- name: Inspect service schema privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query: |
+      SELECT
+        has_schema_privilege(
+          %(role)s, %(schema)s, 'USAGE'
+        ) AS can_use,
+
+        has_schema_privilege(
+          %(role)s, %(schema)s, 'CREATE'
+        ) AS can_create;
+    named_args:
+      role: "{{ item.name }}"
+      schema: "{{ database.schema }}"
+  loop:
+    - "{{ database.roles.migrator }}"
+    - "{{ database.roles.runtime }}"
+  register: schema_privileges
+  changed_when: false
+  no_log: true
+
+- name: Assert service schema privileges
+  ansible.builtin.assert:
+    that:
+      - item.query_result[0].can_use
+      - >-
+        item.query_result[0].can_create ==
+        (item.item.name == database.roles.migrator.name)
+    fail_msg: >-
+      Role {{ item.item.name }} has incorrect schema privileges.
+    success_msg: >-
+      Role {{ item.item.name }} passed schema privilege verification.
+  loop: "{{ schema_privileges.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+# ============================================================
+# Default object privileges
+# ============================================================
+
+- name: Inspect runtime default object privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query: |
+      SELECT
+        CASE d.defaclobjtype
+          WHEN 'r' THEN 'table'
+          WHEN 'S' THEN 'sequence'
+        END AS object_type,
+        a.privilege_type,
+        a.is_grantable
+      FROM pg_catalog.pg_default_acl d
+      JOIN pg_catalog.pg_namespace n
+        ON n.oid = d.defaclnamespace
+      JOIN pg_catalog.pg_roles r
+        ON r.oid = d.defaclrole
+      CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+      JOIN pg_catalog.pg_roles grantee
+        ON grantee.oid = a.grantee
+      WHERE n.nspname = %(schema)s
+        AND r.rolname = %(migrator)s
+        AND grantee.rolname = %(runtime)s
+        AND d.defaclobjtype IN ('r', 'S')
+      ORDER BY object_type, a.privilege_type;
+    named_args:
+      schema: "{{ database.schema }}"
+      migrator: "{{ database.roles.migrator.name }}"
+      runtime: "{{ database.roles.runtime.name }}"
+  register: default_privileges
+  changed_when: false
+  no_log: true
+
+- name: Assert runtime default table privileges
+  ansible.builtin.assert:
+    that:
+      - >-
+        (
+          default_privileges.query_result
+          | selectattr('object_type', 'equalto', 'table')
+          | map(attribute='privilege_type')
+          | sort
+          | list
+        ) == ['DELETE', 'INSERT', 'SELECT', 'UPDATE']
+    fail_msg: "Runtime role has incorrect default table privileges."
+    success_msg: "Runtime default table privileges are correct."
+
+- name: Assert runtime default sequence privileges
+  ansible.builtin.assert:
+    that:
+      - >-
+        (
+          default_privileges.query_result
+          | selectattr('object_type', 'equalto', 'sequence')
+          | map(attribute='privilege_type')
+          | sort
+          | list
+        ) == ['SELECT', 'USAGE']
+    fail_msg: "Runtime role has incorrect default sequence privileges."
+    success_msg: "Runtime default sequence privileges are correct."
+
+- name: Assert runtime default privileges cannot be delegated
+  ansible.builtin.assert:
+    that:
+      - >-
+        (
+          default_privileges.query_result
+          | selectattr('is_grantable', 'equalto', true)
+          | list
+          | length
+        ) == 0
+    fail_msg: "Runtime role has unexpected default grant options."
+    success_msg: "Runtime default privileges cannot be delegated."
+
+
+- name: Inspect migration schema privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query: |
+      SELECT
+        has_schema_privilege(
+          %(migrator)s, %(schema)s, 'USAGE'
+        ) AS migrator_can_use,
+
+        has_schema_privilege(
+          %(migrator)s, %(schema)s, 'CREATE'
+        ) AS migrator_can_create,
+
+        has_schema_privilege(
+          %(runtime)s, %(schema)s, 'USAGE'
+        ) AS runtime_can_use,
+
+        has_schema_privilege(
+          %(runtime)s, %(schema)s, 'CREATE'
+        ) AS runtime_can_create;
+    named_args:
+      migrator: "{{ database.roles.migrator.name }}"
+      runtime: "{{ database.roles.runtime.name }}"
+      schema: "{{ database.migration_schema }}"
+  register: migration_schema_privileges
+  changed_when: false
+  no_log: true
+
+- name: Assert migration schema privileges
+  ansible.builtin.assert:
+    that:
+      - migration_schema_privileges.query_result[0].migrator_can_use
+      - migration_schema_privileges.query_result[0].migrator_can_create
+      - not migration_schema_privileges.query_result[0].runtime_can_use
+      - not migration_schema_privileges.query_result[0].runtime_can_create
+    fail_msg: "Migration schema privileges are incorrect."
+    success_msg: "Migration schema is accessible only to authorized roles."
+
+- name: Inspect unauthorized migration default privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query: |
+      SELECT
+        COALESCE(n.nspname, '*') AS schema_name,
+        d.defaclobjtype AS object_type,
+        a.privilege_type
+      FROM pg_catalog.pg_default_acl d
+      JOIN pg_catalog.pg_roles r
+        ON r.oid = d.defaclrole
+      LEFT JOIN pg_catalog.pg_namespace n
+        ON n.oid = d.defaclnamespace
+      CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+      WHERE r.rolname = %(migrator)s
+        AND (
+          d.defaclnamespace = 0
+          OR n.nspname = %(schema)s
+        )
+        AND d.defaclobjtype IN ('r', 'S')
+        AND (
+          a.grantee = 0
+          OR a.grantee = (
+            SELECT oid
+            FROM pg_catalog.pg_roles
+            WHERE rolname = %(runtime)s
+          )
+        );
+    named_args:
+      migrator: "{{ database.roles.migrator.name }}"
+      runtime: "{{ database.roles.runtime.name }}"
+      schema: "{{ database.migration_schema }}"
+  register: migration_default_privileges
+  changed_when: false
+  no_log: true
+
+- name: Assert migration default privileges are protected
+  ansible.builtin.assert:
+    that:
+      - migration_default_privileges.rowcount | int == 0
+    fail_msg: "Unauthorized migration default privileges detected."
+    success_msg: "Future migration tables and sequences are protected."
+
+- name: Inspect unauthorized existing migration table privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query: |
+      SELECT c.relname AS table_name
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n
+        ON n.oid = c.relnamespace
+      WHERE n.nspname = %(schema)s
+        AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+        AND has_table_privilege(
+          %(runtime)s,
+          c.oid,
+          'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'
+        );
+    named_args:
+      runtime: "{{ database.roles.runtime.name }}"
+      schema: "{{ database.migration_schema }}"
+  register: migration_table_privileges
+  changed_when: false
+  no_log: true
+
+- name: Assert existing migration tables are protected
+  ansible.builtin.assert:
+    that:
+      - migration_table_privileges.rowcount | int == 0
+    fail_msg: "Runtime has unauthorized migration table privileges."
+    success_msg: "Existing migration tables are protected."

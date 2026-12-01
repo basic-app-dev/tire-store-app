@@ -1,0 +1,44 @@
+---
+- name: Inspect schemas in each PostgreSQL database
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ item }}"
+    query: |
+      SELECT
+        current_database() AS database_name,
+        n.oid AS schema_oid,
+        n.nspname AS schema_name,
+        pg_get_userbyid(n.nspowner) AS owner,
+        n.nspacl::text AS acl,
+        (
+          n.nspname = 'information_schema'
+          OR LEFT(n.nspname, 3) = 'pg_'
+        ) AS is_system_schema
+      FROM pg_catalog.pg_namespace n
+      ORDER BY n.nspname;
+  loop: "{{ snapshot_connectable_databases }}"
+  loop_control:
+    label: "{{ item }}"
+  register: schemas_query
+  changed_when: false
+  no_log: true
+
+- name: Store PostgreSQL schema metadata
+  ansible.builtin.set_fact:
+    snapshot_schemas: >-
+      {{
+        schemas_query.results
+        | map(attribute='query_result')
+        | flatten
+        | list
+      }}
+
+- name: Report PostgreSQL schema inspection
+  ansible.builtin.debug:
+    msg: >-
+      Discovered {{ snapshot_schemas | length }} schemas
+      across {{ snapshot_connectable_databases | length }}
+      connectable databases.

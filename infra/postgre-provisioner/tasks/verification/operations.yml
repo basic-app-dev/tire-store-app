@@ -1,0 +1,639 @@
+
+---
+# ============================================================
+# Generate disposable application verification object names
+# ============================================================
+
+- name: Generate unique verification identifier
+  ansible.builtin.set_fact:
+    verification_id: >-
+      {{ lookup('ansible.builtin.password',
+                '/dev/null',
+                length=12,
+                chars=['ascii_lowercase', 'digits']) }}
+
+- name: Define verification object names
+  ansible.builtin.set_fact:
+    verification_table: "verify_operations_{{ verification_id }}"
+    verification_denied_table: "verify_denied_{{ verification_id }}"
+
+# ============================================================
+# Execute application behavioral verification
+# ============================================================
+
+- name: Verify service role operations
+  block:
+
+    # ========================================================
+    # Migrator positive tests
+    # ========================================================
+
+    - name: Verify migrator can create tables
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.migrator.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.migrator.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          CREATE TABLE "{{ database.schema }}"."{{ verification_table }}" (
+            id SERIAL PRIMARY KEY,
+            name TEXT NOT NULL
+          );
+      no_log: true
+
+    - name: Verify migrator can alter tables
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.migrator.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.migrator.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          ALTER TABLE "{{ database.schema }}"."{{ verification_table }}"
+          ADD COLUMN quantity INTEGER DEFAULT 0;
+      no_log: true
+
+    - name: Verify migrator can execute DML operations
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.migrator.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.migrator.password_env) }}"
+        login_db: "{{ database.name }}"
+        query:
+          - |
+            INSERT INTO "{{ database.schema }}"."{{ verification_table }}"
+              (name, quantity)
+            VALUES ('Migrator test', 10);
+          - |
+            SELECT *
+            FROM "{{ database.schema }}"."{{ verification_table }}";
+          - |
+            UPDATE "{{ database.schema }}"."{{ verification_table }}"
+            SET quantity = 20
+            WHERE name = 'Migrator test';
+          - |
+            DELETE FROM "{{ database.schema }}"."{{ verification_table }}"
+            WHERE name = 'Migrator test';
+      no_log: true
+
+    - name: Verify migrator can update sequence values
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.migrator.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.migrator.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          SELECT setval(
+            pg_get_serial_sequence(
+              '"{{ database.schema }}"."{{ verification_table }}"',
+              'id'
+            ),
+            100
+          );
+      no_log: true
+
+    # ========================================================
+    # Runtime positive tests
+    # ========================================================
+
+    - name: Verify runtime can insert application data
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.runtime.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.runtime.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          INSERT INTO "{{ database.schema }}"."{{ verification_table }}"
+            (name, quantity)
+          VALUES ('Runtime test', 10)
+          RETURNING id, name, quantity;
+      register: runtime_insert
+      no_log: true
+
+    - name: Assert runtime insert succeeded
+      ansible.builtin.assert:
+        that:
+          - runtime_insert.rowcount == 1
+          - runtime_insert.query_result[0].id > 0
+          - runtime_insert.query_result[0].name == 'Runtime test'
+          - runtime_insert.query_result[0].quantity == 10
+        fail_msg: "Runtime INSERT verification failed."
+
+    - name: Verify runtime can select application data
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.runtime.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.runtime.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          SELECT id, name, quantity
+          FROM "{{ database.schema }}"."{{ verification_table }}"
+          WHERE name = 'Runtime test';
+      register: runtime_select
+      changed_when: false
+      no_log: true
+
+    - name: Assert runtime select succeeded
+      ansible.builtin.assert:
+        that:
+          - runtime_select.rowcount == 1
+          - runtime_select.query_result[0].quantity == 10
+        fail_msg: "Runtime SELECT verification failed."
+
+    - name: Verify runtime can update application data
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.runtime.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.runtime.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          UPDATE "{{ database.schema }}"."{{ verification_table }}"
+          SET quantity = 50
+          WHERE name = 'Runtime test'
+          RETURNING quantity;
+      register: runtime_update
+      no_log: true
+
+    - name: Assert runtime update succeeded
+      ansible.builtin.assert:
+        that:
+          - runtime_update.rowcount == 1
+          - runtime_update.query_result[0].quantity == 50
+        fail_msg: "Runtime UPDATE verification failed."
+
+    - name: Verify runtime can delete application data
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.runtime.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.runtime.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          DELETE FROM "{{ database.schema }}"."{{ verification_table }}"
+          WHERE name = 'Runtime test';
+      register: runtime_delete
+      no_log: true
+
+    - name: Assert runtime delete succeeded
+      ansible.builtin.assert:
+        that:
+          - runtime_delete.rowcount == 1
+        fail_msg: "Runtime DELETE verification failed."
+
+    - name: Verify runtime can generate sequence values
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.runtime.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.runtime.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          SELECT nextval(
+            pg_get_serial_sequence(
+              '"{{ database.schema }}"."{{ verification_table }}"',
+              'id'
+            )
+          ) AS sequence_value;
+      register: runtime_sequence
+      no_log: true
+
+    - name: Assert runtime sequence operation succeeded
+      ansible.builtin.assert:
+        that:
+          - runtime_sequence.query_result[0].sequence_value > 100
+        fail_msg: "Runtime sequence verification failed."
+
+    # ========================================================
+    # Runtime negative tests
+    # ========================================================
+
+    - name: Verify runtime cannot execute unauthorized operations
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.runtime.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.runtime.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          DO $verification$
+          BEGIN
+            BEGIN
+              {{ item.statement }};
+
+              RAISE EXCEPTION
+                'Unauthorized operation unexpectedly succeeded: {{ item.name }}';
+
+            EXCEPTION
+              WHEN insufficient_privilege THEN
+                NULL;
+            END;
+          END;
+          $verification$;
+      loop:
+        - name: CREATE TABLE
+          statement: >-
+            CREATE TABLE
+            "{{ database.schema }}"."{{ verification_denied_table }}"
+            (id INTEGER)
+
+        - name: ALTER TABLE
+          statement: >-
+            ALTER TABLE
+            "{{ database.schema }}"."{{ verification_table }}"
+            ADD COLUMN unauthorized_column INTEGER
+
+        - name: DROP TABLE
+          statement: >-
+            DROP TABLE
+            "{{ database.schema }}"."{{ verification_table }}"
+
+        - name: TRUNCATE TABLE
+          statement: >-
+            TRUNCATE TABLE
+            "{{ database.schema }}"."{{ verification_table }}"
+
+        - name: SETVAL
+          statement: >-
+            PERFORM setval(
+              pg_get_serial_sequence(
+                '"{{ database.schema }}"."{{ verification_table }}"',
+                'id'
+              ),
+              999
+            )
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: false
+      no_log: true
+
+    # ========================================================
+    # Migrator truncate and drop tests
+    # ========================================================
+
+    - name: Verify migrator can truncate tables
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.migrator.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.migrator.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          TRUNCATE TABLE
+          "{{ database.schema }}"."{{ verification_table }}";
+      no_log: true
+
+    - name: Verify migrator can drop tables
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.migrator.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.migrator.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          DROP TABLE
+          "{{ database.schema }}"."{{ verification_table }}";
+      no_log: true
+
+  # ==========================================================
+  # Application verification cleanup
+  # ==========================================================
+
+  always:
+
+    - name: Clean up disposable verification objects
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ postgres_admin_user }}"
+        login_password: "{{ postgres_admin_password }}"
+        login_db: "{{ database.name }}"
+        query:
+          - |
+            DROP TABLE IF EXISTS
+            "{{ database.schema }}"."{{ verification_table }}";
+          - |
+            DROP TABLE IF EXISTS
+            "{{ database.schema }}"."{{ verification_denied_table }}";
+      no_log: true
+
+- name: Report successful operation verification
+  ansible.builtin.debug:
+    msg: >-
+      Database {{ database.name }} passed migrator and runtime
+      DDL, DML, and sequence operation verification.
+
+# ============================================================
+# Generate disposable migration verification object names
+# ============================================================
+
+- name: Generate migration verification identifier
+  ansible.builtin.set_fact:
+    migration_verification_id: >-
+      {{ lookup('ansible.builtin.password',
+                '/dev/null',
+                length=12,
+                chars=['ascii_lowercase', 'digits']) }}
+
+- name: Define migration verification object names
+  ansible.builtin.set_fact:
+    migration_verification_table: "verify_metadata_{{ migration_verification_id }}"
+    migration_denied_table: "verify_denied_{{ migration_verification_id }}"
+
+# ============================================================
+# Execute migration metadata behavioral verification
+# ============================================================
+
+- name: Verify migration metadata protection
+  block:
+
+    # ========================================================
+    # Migrator positive tests
+    # ========================================================
+
+    - name: Verify migrator can create metadata tables
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.migrator.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.migrator.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          CREATE TABLE
+          "{{ database.migration_schema }}"."{{ migration_verification_table }}" (
+            id INTEGER PRIMARY KEY,
+            version TEXT NOT NULL,
+            success BOOLEAN NOT NULL
+          );
+      no_log: true
+
+    - name: Verify migrator can alter metadata tables
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.migrator.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.migrator.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          ALTER TABLE
+          "{{ database.migration_schema }}"."{{ migration_verification_table }}"
+          ADD COLUMN description TEXT;
+      no_log: true
+
+    - name: Verify migrator can insert migration metadata
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.migrator.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.migrator.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          INSERT INTO
+          "{{ database.migration_schema }}"."{{ migration_verification_table }}"
+            (id, version, success, description)
+          VALUES (1, 'V1', true, 'Initial migration')
+          RETURNING id, version, success, description;
+      register: migration_metadata_insert
+      no_log: true
+
+    - name: Assert migration metadata insert succeeded
+      ansible.builtin.assert:
+        that:
+          - migration_metadata_insert.rowcount == 1
+          - migration_metadata_insert.query_result[0].id == 1
+          - migration_metadata_insert.query_result[0].version == 'V1'
+          - migration_metadata_insert.query_result[0].success
+        fail_msg: "Migrator metadata INSERT verification failed."
+
+    - name: Verify migrator can update migration metadata
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.migrator.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.migrator.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          UPDATE
+          "{{ database.migration_schema }}"."{{ migration_verification_table }}"
+          SET description = 'Verified migration'
+          WHERE id = 1
+          RETURNING description;
+      register: migration_metadata_update
+      no_log: true
+
+    - name: Assert migration metadata update succeeded
+      ansible.builtin.assert:
+        that:
+          - migration_metadata_update.rowcount == 1
+          - migration_metadata_update.query_result[0].description == 'Verified migration'
+        fail_msg: "Migrator metadata UPDATE verification failed."
+
+    # ========================================================
+    # Runtime negative tests
+    # ========================================================
+
+    - name: Verify runtime cannot execute migration metadata operations
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.runtime.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.runtime.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          DO $verification$
+          BEGIN
+            BEGIN
+              {{ item.statement }};
+
+              RAISE EXCEPTION
+                'Unauthorized migration operation unexpectedly succeeded: {{ item.name }}';
+
+            EXCEPTION
+              WHEN insufficient_privilege THEN
+                NULL;
+            END;
+          END;
+          $verification$;
+      loop:
+        - name: SELECT
+          statement: >-
+            PERFORM *
+            FROM "{{ database.migration_schema }}"."{{ migration_verification_table }}"
+
+        - name: INSERT
+          statement: >-
+            INSERT INTO
+            "{{ database.migration_schema }}"."{{ migration_verification_table }}"
+              (id, version, success, description)
+            VALUES (2, 'V2', true, 'Unauthorized migration')
+
+        - name: UPDATE
+          statement: >-
+            UPDATE
+            "{{ database.migration_schema }}"."{{ migration_verification_table }}"
+            SET success = false
+            WHERE id = 1
+
+        - name: DELETE
+          statement: >-
+            DELETE FROM
+            "{{ database.migration_schema }}"."{{ migration_verification_table }}"
+            WHERE id = 1
+
+        - name: TRUNCATE TABLE
+          statement: >-
+            TRUNCATE TABLE
+            "{{ database.migration_schema }}"."{{ migration_verification_table }}"
+
+        - name: ALTER TABLE
+          statement: >-
+            ALTER TABLE
+            "{{ database.migration_schema }}"."{{ migration_verification_table }}"
+            ADD COLUMN unauthorized_column INTEGER
+
+        - name: DROP TABLE
+          statement: >-
+            DROP TABLE
+            "{{ database.migration_schema }}"."{{ migration_verification_table }}"
+
+        - name: CREATE TABLE
+          statement: >-
+            CREATE TABLE
+            "{{ database.migration_schema }}"."{{ migration_denied_table }}"
+            (id INTEGER)
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: false
+      no_log: true
+
+    # ========================================================
+    # Migration metadata integrity verification
+    # ========================================================
+
+    - name: Verify migrator can read protected migration metadata
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.migrator.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.migrator.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          SELECT id, version, success, description
+          FROM
+          "{{ database.migration_schema }}"."{{ migration_verification_table }}"
+          ORDER BY id;
+      register: migration_metadata_result
+      changed_when: false
+      no_log: true
+
+    - name: Assert migration metadata integrity
+      ansible.builtin.assert:
+        that:
+          - migration_metadata_result.rowcount == 1
+          - migration_metadata_result.query_result[0].id == 1
+          - migration_metadata_result.query_result[0].version == 'V1'
+          - migration_metadata_result.query_result[0].success
+          - migration_metadata_result.query_result[0].description == 'Verified migration'
+        fail_msg: "Migration metadata was unexpectedly modified."
+        success_msg: "Migration metadata integrity was preserved."
+
+    # ========================================================
+    # Migrator delete, truncate, and drop tests
+    # ========================================================
+
+    - name: Verify migrator can delete migration metadata
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.migrator.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.migrator.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          DELETE FROM
+          "{{ database.migration_schema }}"."{{ migration_verification_table }}"
+          WHERE id = 1;
+      register: migration_metadata_delete
+      no_log: true
+
+    - name: Assert migration metadata delete succeeded
+      ansible.builtin.assert:
+        that:
+          - migration_metadata_delete.rowcount == 1
+        fail_msg: "Migrator metadata DELETE verification failed."
+
+    - name: Verify migrator can truncate metadata tables
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.migrator.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.migrator.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          TRUNCATE TABLE
+          "{{ database.migration_schema }}"."{{ migration_verification_table }}";
+      no_log: true
+
+    - name: Verify migrator can drop metadata tables
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ database.roles.migrator.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.migrator.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          DROP TABLE
+          "{{ database.migration_schema }}"."{{ migration_verification_table }}";
+      no_log: true
+
+  # ==========================================================
+  # Migration verification cleanup
+  # ==========================================================
+
+  always:
+
+    - name: Clean up disposable migration verification objects
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port }}"
+        login_user: "{{ postgres_admin_user }}"
+        login_password: "{{ postgres_admin_password }}"
+        login_db: "{{ database.name }}"
+        query:
+          - |
+            DROP TABLE IF EXISTS
+            "{{ database.migration_schema }}"."{{ migration_verification_table }}";
+          - |
+            DROP TABLE IF EXISTS
+            "{{ database.migration_schema }}"."{{ migration_denied_table }}";
+      no_log: true
+
+- name: Report successful migration metadata verification
+  ansible.builtin.debug:
+    msg:
+      - "Migration schema {{ database.migration_schema }} passed operation verification."
+      - "Migrator can execute authorized metadata DDL and DML operations."
+      - "Runtime cannot read migration metadata."
+      - "Runtime cannot modify migration metadata."
+      - "Runtime cannot execute migration schema DDL."
+      - "Migration metadata integrity was preserved."
+
+# ============================================================
+# Final operation verification report
+# ============================================================
+
+- name: Report successful database behavioral verification
+  ansible.builtin.debug:
+    msg:
+      - "Database {{ database.name }} passed behavioral verification."
+      - "Application schema operations: PASSED"
+      - "Application sequence operations: PASSED"
+      - "Unauthorized application operations denial: PASSED"
+      - "Migration metadata operations: PASSED"
+      - "Unauthorized migration operations denial: PASSED"
+      - "Migration metadata integrity: PASSED"
+      - "Disposable verification object cleanup: PASSED"

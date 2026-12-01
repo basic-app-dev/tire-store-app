@@ -1,0 +1,126 @@
+
+---
+- name: Test fresh PostgreSQL database provisioning
+  hosts: localhost
+  gather_facts: false
+
+  vars_files:
+    - "../databases/{{ service }}.yml"
+
+  tasks:
+    - name: Validate fresh provisioning prerequisites
+      ansible.builtin.assert:
+        that:
+          - postgres_admin_user | length > 0
+          - postgres_admin_password | length > 0
+          - postgres_port | int > 0
+          - database.name is defined
+          - database.schema is defined
+          - database.roles.migrator is defined
+          - database.roles.runtime is defined
+        fail_msg: "Required PostgreSQL configuration is missing."
+      no_log: true
+
+    - name: Execute fresh provisioning lifecycle
+      block:
+        # ------------------------------------------
+        # Phase 1: Temporary infrastructure
+        # ------------------------------------------
+
+        - name: Create temporary PostgreSQL infrastructure
+          ansible.builtin.include_tasks:
+            file: ../tasks/fresh-provision/setup.yml
+
+        - name: Wait for fresh PostgreSQL readiness
+          ansible.builtin.include_tasks:
+            file: ../tasks/fresh-provision/readiness.yml
+
+        - name: Validate service configuration
+          ansible.builtin.include_tasks:
+            file: ../tasks/validate.yml
+
+        # ------------------------------------------
+        # Phase 2: Initial provisioning
+        # ------------------------------------------
+
+        - name: Harden temporary PostgreSQL infrastructure
+          ansible.builtin.include_tasks:
+            file: ../tasks/provision/harden.yml
+
+        - name: Provision service database
+          ansible.builtin.include_tasks:
+            file: ../tasks/provision/provision.yml
+
+        - name: Configure service database permissions
+          ansible.builtin.include_tasks:
+            file: ../tasks/provision/permission.yml
+
+        # ------------------------------------------
+        # Phase 3: Initial verification
+        # ------------------------------------------
+
+        - name: Verify freshly provisioned database
+          ansible.builtin.include_tasks:
+            file: "../tasks/verification/{{ verification_file }}"
+          loop:
+            - authentication.yml
+            - roles.yml
+            - ownership.yml
+            - privileges.yml
+            - operations.yml
+            - isolation.yml
+          loop_control:
+            loop_var: verification_file
+
+        # ------------------------------------------
+        # Phase 4: Idempotency and data preservation
+        # ------------------------------------------
+
+        - name: Verify repeated provisioning
+          ansible.builtin.include_tasks:
+            file: ../tasks/fresh-provision/idempotency.yml
+
+        # ------------------------------------------
+        # Phase 5: Final verification
+        # ------------------------------------------
+
+        - name: Verify database after repeated provisioning
+          ansible.builtin.include_tasks:
+            file: "../tasks/verification/{{ verification_file }}"
+          loop:
+            - authentication.yml
+            - roles.yml
+            - ownership.yml
+            - privileges.yml
+            - operations.yml
+            - isolation.yml
+          loop_control:
+            loop_var: verification_file
+
+      # --------------------------------------------
+      # Phase 6: Mandatory cleanup
+      # --------------------------------------------
+
+      always:
+        - name: Remove temporary PostgreSQL infrastructure
+          ansible.builtin.include_tasks:
+            file: ../tasks/fresh-provision/cleanup.yml
+
+    # ----------------------------------------------
+    # Phase 7: Final result
+    # ----------------------------------------------
+
+    - name: Report successful fresh provisioning
+      ansible.builtin.debug:
+        msg:
+          - "Fresh provisioning completed successfully."
+          - "Service: {{ service }}"
+          - "Database: {{ database.name }}"
+          - "Initial provisioning: PASSED"
+          - "Initial verification: PASSED"
+          - "Repeated provisioning: PASSED"
+          - "Data preservation: PASSED"
+          - "Final verification: PASSED"
+          - "Temporary infrastructure cleanup: PASSED"
+
+

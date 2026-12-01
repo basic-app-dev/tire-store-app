@@ -1,0 +1,185 @@
+
+---
+- name: Configure database connection privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query:
+      - |
+        REVOKE ALL PRIVILEGES
+        ON DATABASE "{{ database.name }}"
+        FROM PUBLIC;
+
+      - |
+        GRANT CONNECT
+        ON DATABASE "{{ database.name }}"
+        TO "{{ database.roles.migrator.name }}";
+
+      - |
+        GRANT CONNECT
+        ON DATABASE "{{ database.name }}"
+        TO "{{ database.roles.runtime.name }}";
+  no_log: true
+
+- name: Configure schema privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query:
+      - |
+        REVOKE ALL PRIVILEGES
+        ON SCHEMA public
+        FROM PUBLIC;
+
+      - |
+        REVOKE ALL PRIVILEGES
+        ON SCHEMA "{{ database.schema }}"
+        FROM PUBLIC;
+
+      - |
+        GRANT USAGE, CREATE
+        ON SCHEMA "{{ database.schema }}"
+        TO "{{ database.roles.migrator.name }}";
+
+      - |
+        GRANT USAGE
+        ON SCHEMA "{{ database.schema }}"
+        TO "{{ database.roles.runtime.name }}";
+
+      - |
+        REVOKE CREATE
+        ON SCHEMA "{{ database.schema }}"
+        FROM "{{ database.roles.runtime.name }}";
+  no_log: true
+
+- name: Configure migration schema privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query:
+      - |
+        REVOKE ALL PRIVILEGES
+        ON SCHEMA "{{ database.migration_schema }}"
+        FROM PUBLIC;
+
+      - |
+        GRANT USAGE, CREATE
+        ON SCHEMA "{{ database.migration_schema }}"
+        TO "{{ database.roles.migrator.name }}";
+
+      - |
+        REVOKE ALL PRIVILEGES
+        ON SCHEMA "{{ database.migration_schema }}"
+        FROM "{{ database.roles.runtime.name }}";
+  no_log: true
+
+- name: Configure existing application object privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query:
+      - |
+        GRANT SELECT, INSERT, UPDATE, DELETE
+        ON ALL TABLES IN SCHEMA "{{ database.schema }}"
+        TO "{{ database.roles.runtime.name }}";
+
+      - |
+        GRANT USAGE, SELECT
+        ON ALL SEQUENCES IN SCHEMA "{{ database.schema }}"
+        TO "{{ database.roles.runtime.name }}";
+  no_log: true
+
+- name: Configure existing migration object privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query:
+      - |
+        REVOKE ALL PRIVILEGES
+        ON ALL TABLES IN SCHEMA "{{ database.migration_schema }}"
+        FROM PUBLIC, "{{ database.roles.runtime.name }}";
+
+      - |
+        REVOKE ALL PRIVILEGES
+        ON ALL SEQUENCES IN SCHEMA "{{ database.migration_schema }}"
+        FROM PUBLIC, "{{ database.roles.runtime.name }}";
+  no_log: true
+
+- name: Configure default application object privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query:
+      - |
+        ALTER DEFAULT PRIVILEGES
+        FOR ROLE "{{ database.roles.migrator.name }}"
+        IN SCHEMA "{{ database.schema }}"
+        GRANT SELECT, INSERT, UPDATE, DELETE
+        ON TABLES
+        TO "{{ database.roles.runtime.name }}";
+
+      - |
+        ALTER DEFAULT PRIVILEGES
+        FOR ROLE "{{ database.roles.migrator.name }}"
+        IN SCHEMA "{{ database.schema }}"
+        GRANT USAGE, SELECT
+        ON SEQUENCES
+        TO "{{ database.roles.runtime.name }}";
+  no_log: true
+
+- name: Protect default migration object privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query:
+      - |
+        ALTER DEFAULT PRIVILEGES
+        FOR ROLE "{{ database.roles.migrator.name }}"
+        REVOKE ALL PRIVILEGES
+        ON TABLES
+        FROM PUBLIC, "{{ database.roles.runtime.name }}";
+
+      - |
+        ALTER DEFAULT PRIVILEGES
+        FOR ROLE "{{ database.roles.migrator.name }}"
+        REVOKE ALL PRIVILEGES
+        ON SEQUENCES
+        FROM PUBLIC, "{{ database.roles.runtime.name }}";
+
+      - |
+        ALTER DEFAULT PRIVILEGES
+        FOR ROLE "{{ database.roles.migrator.name }}"
+        IN SCHEMA "{{ database.migration_schema }}"
+        REVOKE ALL PRIVILEGES
+        ON TABLES
+        FROM PUBLIC, "{{ database.roles.runtime.name }}";
+
+      - |
+        ALTER DEFAULT PRIVILEGES
+        FOR ROLE "{{ database.roles.migrator.name }}"
+        IN SCHEMA "{{ database.migration_schema }}"
+        REVOKE ALL PRIVILEGES
+        ON SEQUENCES
+        FROM PUBLIC, "{{ database.roles.runtime.name }}";
+  no_log: true

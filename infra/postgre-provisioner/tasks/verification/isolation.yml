@@ -1,0 +1,330 @@
+---
+# ============================================================
+# Cross-database isolation
+# ============================================================
+
+- name: Inspect unauthorized database access
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      SELECT
+        datname AS database_name,
+        has_database_privilege(
+          %(role)s, oid, 'CONNECT'
+        ) AS can_connect
+      FROM pg_catalog.pg_database
+      WHERE datname != %(database)s
+        AND datallowconn = true
+      ORDER BY datname;
+    named_args:
+      role: "{{ item.name }}"
+      database: "{{ database.name }}"
+  loop:
+    - "{{ database.roles.migrator }}"
+    - "{{ database.roles.runtime }}"
+  register: database_isolation
+  changed_when: false
+  no_log: true
+
+- name: Assert cross-database isolation
+  ansible.builtin.assert:
+    that:
+      - unauthorized_databases | length == 0
+    fail_msg: >-
+      Role {{ item.item.name }} can connect to unauthorized
+      databases: {{ unauthorized_databases | join(', ') }}.
+    success_msg: >-
+      Role {{ item.item.name }} passed cross-database
+      isolation verification.
+  vars:
+    unauthorized_databases: >-
+      {{
+        item.query_result
+        | selectattr('can_connect', 'equalto', true)
+        | map(attribute='database_name')
+        | list
+      }}
+  loop: "{{ database_isolation.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+# ============================================================
+# Cross-schema isolation
+# ============================================================
+
+
+- name: Inspect unauthorized schema access
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query: |
+      SELECT
+        nspname AS schema_name,
+
+        has_schema_privilege(
+          %(role)s, oid, 'USAGE'
+        ) AS can_use,
+
+        has_schema_privilege(
+          %(role)s, oid, 'CREATE'
+        ) AS can_create
+
+      FROM pg_catalog.pg_namespace
+      WHERE nspname != %(schema)s
+        AND nspname != 'information_schema'
+        AND LEFT(nspname, 3) != 'pg_'
+        AND NOT (
+          %(role)s = %(migrator)s
+          AND nspname = %(migration_schema)s
+        )
+      ORDER BY nspname;
+    named_args:
+      role: "{{ item.name }}"
+      schema: "{{ database.schema }}"
+      migrator: "{{ database.roles.migrator.name }}"
+      migration_schema: "{{ database.migration_schema }}"
+  loop:
+    - "{{ database.roles.migrator }}"
+    - "{{ database.roles.runtime }}"
+  register: schema_isolation
+  changed_when: false
+  no_log: true
+
+
+- name: Assert cross-schema usage isolation
+  ansible.builtin.assert:
+    that:
+      - unauthorized_schemas | length == 0
+    fail_msg: >-
+      Role {{ item.item.name }} has unauthorized USAGE
+      privileges on schemas:
+      {{ unauthorized_schemas | join(', ') }}.
+    success_msg: >-
+      Role {{ item.item.name }} passed schema USAGE
+      isolation verification.
+  vars:
+    unauthorized_schemas: >-
+      {{
+        item.query_result
+        | selectattr('can_use', 'equalto', true)
+        | map(attribute='schema_name')
+        | list
+      }}
+  loop: "{{ schema_isolation.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+- name: Assert cross-schema creation isolation
+  ansible.builtin.assert:
+    that:
+      - unauthorized_schemas | length == 0
+    fail_msg: >-
+      Role {{ item.item.name }} has unauthorized CREATE
+      privileges on schemas:
+      {{ unauthorized_schemas | join(', ') }}.
+    success_msg: >-
+      Role {{ item.item.name }} passed schema CREATE
+      isolation verification.
+  vars:
+    unauthorized_schemas: >-
+      {{
+        item.query_result
+        | selectattr('can_create', 'equalto', true)
+        | map(attribute='schema_name')
+        | list
+      }}
+  loop: "{{ schema_isolation.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+# ============================================================
+# Role membership isolation
+# ============================================================
+
+- name: Inspect unauthorized role memberships
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      SELECT
+        rolname AS role_name,
+
+        pg_has_role(
+          %(role)s, oid, 'MEMBER'
+        ) AS is_member,
+
+        pg_has_role(
+          %(role)s, oid, 'USAGE'
+        ) AS can_inherit,
+
+        pg_has_role(
+          %(role)s, oid, 'SET'
+        ) AS can_assume
+
+      FROM pg_catalog.pg_roles
+      WHERE rolname != %(role)s
+        AND (
+          pg_has_role(%(role)s, oid, 'MEMBER')
+          OR pg_has_role(%(role)s, oid, 'USAGE')
+          OR pg_has_role(%(role)s, oid, 'SET')
+        )
+      ORDER BY rolname;
+    named_args:
+      role: "{{ item.name }}"
+  loop:
+    - "{{ database.roles.migrator }}"
+    - "{{ database.roles.runtime }}"
+  register: role_isolation
+  changed_when: false
+  no_log: true
+
+- name: Assert service role membership isolation
+  ansible.builtin.assert:
+    that:
+      - item.query_result | length == 0
+    fail_msg: >-
+      Role {{ item.item.name }} has unauthorized role
+      memberships:
+      {{
+        item.query_result
+        | map(attribute='role_name')
+        | join(', ')
+      }}.
+    success_msg: >-
+      Role {{ item.item.name }} passed role membership
+      isolation verification.
+  loop: "{{ role_isolation.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+# ============================================================
+# PUBLIC privilege isolation
+# ============================================================
+
+- name: Inspect PUBLIC database privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      SELECT
+        a.privilege_type
+      FROM pg_catalog.pg_database d
+      CROSS JOIN LATERAL aclexplode(
+        COALESCE(
+          d.datacl,
+          acldefault('d', d.datdba)
+        )
+      ) a
+      WHERE d.datname = %(database)s
+        AND a.grantee = 0;
+    named_args:
+      database: "{{ database.name }}"
+  register: public_database_privileges
+  changed_when: false
+  no_log: true
+
+- name: Assert PUBLIC database privileges are revoked
+  ansible.builtin.assert:
+    that:
+      - public_database_privileges.query_result | length == 0
+    fail_msg: >-
+      PUBLIC has unexpected privileges on
+      database {{ database.name }}.
+    success_msg: >-
+      PUBLIC has no privileges on
+      database {{ database.name }}.
+
+- name: Inspect PUBLIC schema privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query: |
+      SELECT
+        n.nspname AS schema_name,
+        a.privilege_type
+      FROM pg_catalog.pg_namespace n
+      CROSS JOIN LATERAL aclexplode(
+        COALESCE(
+          n.nspacl,
+          acldefault('n', n.nspowner)
+        )
+      ) a
+      WHERE n.nspname IN (%(schema)s, 'public')
+        AND a.grantee = 0;
+    named_args:
+      schema: "{{ database.schema }}"
+  register: public_schema_privileges
+  changed_when: false
+  no_log: true
+
+- name: Assert PUBLIC schema privileges are revoked
+  ansible.builtin.assert:
+    that:
+      - public_schema_privileges.query_result | length == 0
+    fail_msg: >-
+      PUBLIC has unexpected privileges on the service
+      schema or public schema.
+    success_msg: >-
+      PUBLIC has no privileges on the service schema
+      or public schema.
+
+# ============================================================
+# Final report
+# ============================================================
+
+- name: Inspect PUBLIC migration schema privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query: |
+      SELECT
+        n.nspname AS schema_name,
+        a.privilege_type
+      FROM pg_catalog.pg_namespace n
+      CROSS JOIN LATERAL aclexplode(
+        COALESCE(
+          n.nspacl,
+          acldefault('n', n.nspowner)
+        )
+      ) a
+      WHERE n.nspname = %(schema)s
+        AND a.grantee = 0;
+    named_args:
+      schema: "{{ database.migration_schema }}"
+  register: public_migration_schema_privileges
+  changed_when: false
+  no_log: true
+
+- name: Assert PUBLIC migration schema privileges are revoked
+  ansible.builtin.assert:
+    that:
+      - public_migration_schema_privileges.rowcount | int == 0
+    fail_msg: "PUBLIC has unauthorized migration schema privileges."
+    success_msg: "PUBLIC has no migration schema privileges."
+
+
+- name: Report successful isolation verification
+  ansible.builtin.debug:
+    msg: >-
+      Database {{ database.name }} passed database,
+      schema, role membership, and PUBLIC privilege
+      isolation verification.

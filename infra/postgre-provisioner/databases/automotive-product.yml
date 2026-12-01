@@ -1,0 +1,16 @@
+---
+database:
+  name: automotive_product_db
+  schema: automotive_product
+  migration_schema: flyway_metadata
+
+  roles:
+    migrator:
+      name: automotive_product_migrator
+      password_env: AUTOMOTIVE_PRODUCT_MIGRATOR_PASSWORD
+
+    runtime:
+      name: automotive_product_app
+      password_env: AUTOMOTIVE_PRODUCT_APP_PASSWORD
+
+  extensions: []
