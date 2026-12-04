@@ -2,6 +2,33 @@ spring:
   application:
     name: identity-access
 
+  datasource:
+    url: ${IDENTITY_ACCESS_DB_URL}
+    username: ${IDENTITY_ACCESS_DB_USERNAME}
+    password: ${IDENTITY_ACCESS_APP_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+
+    hikari:
+      pool-name: identity-access-pool
+      connection-init-sql: SET search_path TO identity_access, pg_catalog
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 30000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        default_schema: identity_access
+
+  sql:
+    init:
+      mode: never
+
 server:
   port: 8096
 

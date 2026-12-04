@@ -148,6 +148,13 @@ services:
     build:
       context: ../../backend/services/identity-access
       dockerfile: Dockerfile
+    env_file:
+      - ../../backend/services/identity-access/.env
+    environment:
+      IDENTITY_ACCESS_DB_URL: jdbc:postgresql://postgres:5432/identity_access_db
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "8096:8096"
     networks:
