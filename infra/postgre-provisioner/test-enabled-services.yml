@@ -1,2 +1,3 @@
 services:
   - automotive-product
+  - identity-access
