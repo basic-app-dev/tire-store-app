@@ -1,5 +1,5 @@
 
-package com.tirestore.identitydatabase;
+package com.tirestore.identityaccess.database;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;

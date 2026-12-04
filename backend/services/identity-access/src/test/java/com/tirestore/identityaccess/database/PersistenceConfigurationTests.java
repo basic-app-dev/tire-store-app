@@ -1,11 +1,8 @@
-package com.tirestore.identitydatabase;
+package com.tirestore.identityaccess.database;
 
 import com.tirestore.identityaccess.IdentityAccessApplication;
 
-import jakarta.persistence.Entity;
 import jakarta.persistence.EntityManagerFactory;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
 
 import org.hibernate.boot.MetadataSources;
 import org.hibernate.boot.registry.StandardServiceRegistry;
@@ -160,8 +157,12 @@ class PersistenceConfigurationTests
                                     try (
                                             var sessionFactory =
                                                     new MetadataSources(registry)
-                                                            .addAnnotatedClass(
-                                                                    ValidationTestEntity.class
+                                                            .addInputStream(
+                                                                    new java.io.ByteArrayInputStream(
+                                                                            VALIDATION_MAPPING.getBytes(
+                                                                                    java.nio.charset.StandardCharsets.UTF_8
+                                                                            )
+                                                                    )
                                                             )
                                                             .buildMetadata()
                                                             .buildSessionFactory()
@@ -286,14 +287,20 @@ class PersistenceConfigurationTests
         }
     }
 
-    @Entity(name = "ValidationTestEntity")
-    @Table(
-            name = "hibernate_validation_test",
-            schema = "identity_access"
-    )
+    // Register this fixture only in the explicit validation test. An annotated
+    // entity here would otherwise be discovered by the application's package scan.
+    private static final String VALIDATION_MAPPING = """
+            <entity-mappings xmlns="https://jakarta.ee/xml/ns/persistence/orm" version="3.2">
+                <entity class="com.tirestore.identityaccess.database.PersistenceConfigurationTests$ValidationTestEntity"
+                        name="ValidationTestEntity" access="FIELD">
+                    <table name="hibernate_validation_test" schema="identity_access"/>
+                    <attributes><id name="id"/></attributes>
+                </entity>
+            </entity-mappings>
+            """;
+
     public static class ValidationTestEntity {
 
-        @Id
         private Long id;
 
         protected ValidationTestEntity() {
