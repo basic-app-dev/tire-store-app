@@ -1,0 +1,16 @@
+---
+database:
+  name: identity_access_db
+  schema: identity_access
+  migration_schema: flyway_metadata
+
+  roles:
+    migrator:
+      name: identity_access_migrator
+      password_env: IDENTITY_ACCESS_MIGRATOR_PASSWORD
+
+    runtime:
+      name: identity_access_app
+      password_env: IDENTITY_ACCESS_APP_PASSWORD
+
+  extensions: []
