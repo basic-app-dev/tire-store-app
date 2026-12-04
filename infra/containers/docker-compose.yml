@@ -151,6 +151,14 @@ services:
     build:
       context: ../../backend/services/store-management
       dockerfile: Dockerfile
+    env_file:
+      - path: ../../backend/services/store-management/.env
+        required: false
+    environment:
+      STORE_MANAGEMENT_DB_URL: jdbc:postgresql://postgres:5432/store_management_db
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "8098:8098"
     networks:
