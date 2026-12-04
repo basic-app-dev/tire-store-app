@@ -43,6 +43,13 @@ services:
     build:
       context: ../../backend/services/automotive-operations
       dockerfile: Dockerfile
+    env_file:
+      - ../../backend/services/automotive-operations/.env
+    environment:
+      AUTOMOTIVE_OPERATIONS_DB_URL: jdbc:postgresql://postgres:5432/automotive_operations_db
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "8091:8091"
     networks:
