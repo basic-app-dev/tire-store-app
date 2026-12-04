@@ -1,5 +1,62 @@
 
 ---
+- name: Inspect service database
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      SELECT pg_catalog.pg_get_userbyid(datdba) AS owner
+      FROM pg_catalog.pg_database
+      WHERE datname = %(database)s;
+    named_args:
+      database: "{{ database.name }}"
+  register: service_database
+  changed_when: false
+  no_log: true
+
+- name: Create service database with connections disabled
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    autocommit: true
+    # CREATE DATABASE commits separately from its ACLs. Keep it closed until they are applied.
+    query: CREATE DATABASE "{{ database.name }}" WITH TEMPLATE template0 ALLOW_CONNECTIONS false;
+  when: service_database.rowcount == 0
+  no_log: true
+
+- name: Restrict PUBLIC privileges on the service database
+  community.postgresql.postgresql_privs:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    type: database
+    objs: "{{ database.name }}"
+    roles: PUBLIC
+    privs: ALL
+    state: absent
+  no_log: true
+
+- name: Ensure the provisioning role owns the service database
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: ALTER DATABASE "{{ database.name }}" OWNER TO CURRENT_USER;
+  when:
+    - service_database.rowcount == 1
+    - service_database.query_result[0].owner != postgres_admin_user
+  no_log: true
+
 - name: Create service PostgreSQL roles
   community.postgresql.postgresql_user:
     login_host: "{{ postgres_host }}"
@@ -16,17 +73,66 @@
     - "{{ database.roles.runtime }}"
   no_log: true
 
-- name: Create service database
-  community.postgresql.postgresql_db:
+- name: Reconcile and inspect service role database privileges
+  community.postgresql.postgresql_query:
     login_host: "{{ postgres_host }}"
     login_port: "{{ postgres_port | int }}"
     login_user: "{{ postgres_admin_user }}"
     login_password: "{{ postgres_admin_password }}"
-    maintenance_db: "{{ postgres_admin_database }}"
-    name: "{{ database.name }}"
-    owner: "{{ postgres_admin_user }}"
-    template: template0
-    state: present
+    login_db: "{{ postgres_admin_database }}"
+    query:
+      # Reject dependent grants instead of revoking permissions from other roles.
+      - |
+        REVOKE CREATE, TEMPORARY ON DATABASE "{{ database.name }}"
+        FROM "{{ database.roles.migrator.name }}", "{{ database.roles.runtime.name }}" RESTRICT;
+      - |
+        REVOKE GRANT OPTION FOR CONNECT ON DATABASE "{{ database.name }}"
+        FROM "{{ database.roles.migrator.name }}", "{{ database.roles.runtime.name }}" RESTRICT;
+      - |
+        GRANT CONNECT ON DATABASE "{{ database.name }}"
+        TO "{{ database.roles.migrator.name }}", "{{ database.roles.runtime.name }}";
+      - |
+        SELECT r.rolname AS role_name, d.datallowconn AS allows_connections,
+               pg_catalog.has_database_privilege(r.oid, d.oid, 'CONNECT') AS can_connect,
+               pg_catalog.has_database_privilege(r.oid, d.oid,
+                 'CREATE, TEMPORARY, CONNECT WITH GRANT OPTION') AS has_excess_privileges,
+               NOT EXISTS (
+                 SELECT 1
+                 FROM pg_catalog.aclexplode(COALESCE(d.datacl, pg_catalog.acldefault('d', d.datdba))) acl
+                 WHERE acl.grantee = 0
+               ) AS public_is_restricted
+        FROM pg_catalog.pg_roles r
+        CROSS JOIN pg_catalog.pg_database d
+        WHERE d.datname = %(database)s AND r.rolname IN (%(migrator)s, %(runtime)s);
+    named_args:
+      database: "{{ database.name }}"
+      migrator: "{{ database.roles.migrator.name }}"
+      runtime: "{{ database.roles.runtime.name }}"
+  register: service_database_acl
+  no_log: true
+
+- name: Assert both service roles have only required database privileges
+  ansible.builtin.assert:
+    that:
+      - service_database_acl.rowcount == 2
+      - service_database_acl.query_result[0].public_is_restricted
+      - service_database_acl.query_result | selectattr('can_connect') | list | length == 2
+      - service_database_acl.query_result | selectattr('has_excess_privileges') | list | length == 0
+    fail_msg: >-
+      PUBLIC must have no privileges on {{ database.name }}. Managed roles must have
+      CONNECT and no CREATE, TEMPORARY, or CONNECT grant option. Check inherited or delegated privileges.
+    quiet: true
+
+- name: Enable connections after database privileges are secured
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: ALTER DATABASE "{{ database.name }}" ALLOW_CONNECTIONS true;
+  when: not service_database_acl.query_result[0].allows_connections
+  no_log: true
 
 - name: Create service schema
   community.postgresql.postgresql_schema:
@@ -50,6 +156,12 @@
     owner: "{{ postgres_admin_user }}"
     state: present
 
+- name: Check existing extension schemas and ownership
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/verification/extensions.yml"
+  vars:
+    allow_missing_extensions: true
+  when: database.extensions | default([]) | length > 0
+
 - name: Install required PostgreSQL extensions
   community.postgresql.postgresql_ext:
     login_host: "{{ postgres_host }}"
@@ -58,5 +170,11 @@
     login_password: "{{ postgres_admin_password }}"
     login_db: "{{ database.name }}"
     name: "{{ item }}"
+    schema: "{{ database.schema }}"
     state: present
   loop: "{{ database.extensions | default([]) }}"
+  no_log: true
+
+- name: Verify installed extension schemas and ownership
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/verification/extensions.yml"
+  when: database.extensions | default([]) | length > 0

@@ -1,0 +1,35 @@
+---
+- name: Inspect configured extension locations and owners
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query: |
+      SELECT n.nspname AS schema_name, pg_catalog.pg_get_userbyid(e.extowner) AS owner
+      FROM pg_catalog.pg_extension e
+      JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+      WHERE e.extname = %(extension)s;
+    named_args:
+      extension: "{{ item }}"
+  loop: "{{ database.extensions }}"
+  register: extension_locations
+  changed_when: false
+  no_log: true
+
+- name: Assert extensions are in the application schema and administered by the provisioning role
+  ansible.builtin.assert:
+    that:
+      - >-
+        (item.rowcount == 0 and allow_missing_extensions | default(false))
+        or (item.rowcount == 1
+            and item.query_result[0].schema_name == database.schema
+            and item.query_result[0].owner == postgres_admin_user)
+    fail_msg: >-
+      Extension {{ item.item }} in {{ database.name }} must be installed in
+      {{ database.schema }} by {{ postgres_admin_user }}.
+      Found: {{ item.query_result | first | default('missing') }}.
+  loop: "{{ extension_locations.results }}"
+  loop_control:
+    label: "{{ item.item }}"

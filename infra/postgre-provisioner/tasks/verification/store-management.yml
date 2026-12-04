@@ -1,0 +1,112 @@
+---
+- name: Exercise spatial indexes, exclusion constraints and runtime operations
+  block:
+    - name: Verify the migrator can create a spatial index and a GiST exclusion constraint
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port | int }}"
+        login_user: "{{ database.roles.migrator.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.migrator.password_env) }}"
+        login_db: "{{ database.name }}"
+        query:
+          - |
+            CREATE TABLE "{{ database.schema }}"."{{ spatial_verification_table }}" (
+              id SERIAL PRIMARY KEY,
+              location GEOGRAPHY(POINT, 4326) NOT NULL,
+              resource_id UUID NOT NULL,
+              booked_period TSTZRANGE NOT NULL,
+              EXCLUDE USING GIST (resource_id WITH =, booked_period WITH &&)
+            );
+          - |
+            CREATE INDEX "{{ spatial_verification_table }}_location_idx"
+              ON "{{ database.schema }}"."{{ spatial_verification_table }}" USING GIST (location);
+      no_log: true
+
+    - name: Verify runtime spatial queries, application DML and rejection of overlapping periods
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port | int }}"
+        login_user: "{{ database.roles.runtime.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.runtime.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          DO $verification$
+          DECLARE
+            inserted_id INTEGER;
+            distance_meters DOUBLE PRECISION;
+            origin CONSTANT GEOGRAPHY := ST_SetSRID(ST_MakePoint(0, 0), 4326)::GEOGRAPHY;
+            resource CONSTANT UUID := '00000000-0000-0000-0000-000000000001';
+          BEGIN
+            INSERT INTO "{{ database.schema }}"."{{ spatial_verification_table }}"
+              (location, resource_id, booked_period)
+            VALUES (ST_SetSRID(ST_MakePoint(0.001, 0), 4326)::GEOGRAPHY, resource,
+                    tstzrange('2030-01-01 10:00+00', '2030-01-01 11:00+00'))
+            RETURNING id INTO inserted_id;
+
+            SELECT ST_Distance(location, origin) INTO STRICT distance_meters
+            FROM "{{ database.schema }}"."{{ spatial_verification_table }}"
+            WHERE id = inserted_id AND ST_DWithin(location, origin, 120);
+            IF distance_meters NOT BETWEEN 100 AND 120 THEN
+              RAISE EXCEPTION 'Unexpected spatial distance: %', distance_meters;
+            END IF;
+
+            BEGIN
+              INSERT INTO "{{ database.schema }}"."{{ spatial_verification_table }}"
+                (location, resource_id, booked_period)
+              VALUES (origin, resource, tstzrange('2030-01-01 10:30+00', '2030-01-01 11:30+00'));
+              RAISE EXCEPTION 'The GiST exclusion constraint accepted overlapping periods';
+            EXCEPTION WHEN exclusion_violation THEN
+              NULL;
+            END;
+
+            UPDATE "{{ database.schema }}"."{{ spatial_verification_table }}"
+            SET location = origin WHERE id = inserted_id;
+            IF NOT FOUND THEN
+              RAISE EXCEPTION 'Runtime update did not affect the verification row';
+            END IF;
+
+            DELETE FROM "{{ database.schema }}"."{{ spatial_verification_table }}"
+            WHERE id = inserted_id AND ST_DWithin(location, origin, 1);
+            IF NOT FOUND THEN
+              RAISE EXCEPTION 'Runtime delete did not find the updated verification row';
+            END IF;
+          END;
+          $verification$;
+      no_log: true
+
+    - name: Verify runtime cannot mutate the PostGIS spatial reference table
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port | int }}"
+        login_user: "{{ database.roles.runtime.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.runtime.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: |
+          DO $verification$
+          BEGIN
+            BEGIN
+              {{ item }};
+              RAISE EXCEPTION 'Runtime was able to mutate the PostGIS spatial reference table';
+            EXCEPTION WHEN insufficient_privilege THEN
+              NULL;
+            END;
+          END;
+          $verification$;
+      loop:
+        - INSERT INTO "{{ database.schema }}".spatial_ref_sys SELECT * FROM "{{ database.schema }}".spatial_ref_sys WHERE false
+        - UPDATE "{{ database.schema }}".spatial_ref_sys SET srid = srid WHERE false
+        - DELETE FROM "{{ database.schema }}".spatial_ref_sys WHERE false
+        - TRUNCATE "{{ database.schema }}".spatial_ref_sys
+      changed_when: false
+      no_log: true
+
+  always:
+    - name: Drop the disposable spatial verification table
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port | int }}"
+        login_user: "{{ database.roles.migrator.name }}"
+        login_password: "{{ lookup('ansible.builtin.env', database.roles.migrator.password_env) }}"
+        login_db: "{{ database.name }}"
+        query: DROP TABLE IF EXISTS "{{ database.schema }}"."{{ spatial_verification_table }}";
+      no_log: true
