@@ -626,6 +626,16 @@
 # Final operation verification report
 # ============================================================
 
+- name: Verify extension placement
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/verification/extensions.yml"
+  when: database.extensions | default([]) | length > 0
+
+- name: Verify store-management spatial operations
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/verification/store-management.yml"
+  vars:
+    spatial_verification_table: "verify_spatial_{{ verification_id }}"
+  when: service == 'store-management'
+
 - name: Report successful database behavioral verification
   ansible.builtin.debug:
     msg:

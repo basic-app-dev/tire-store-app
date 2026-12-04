@@ -1,29 +1,5 @@
 
 ---
-- name: Configure database connection privileges
-  community.postgresql.postgresql_query:
-    login_host: "{{ postgres_host }}"
-    login_port: "{{ postgres_port | int }}"
-    login_user: "{{ postgres_admin_user }}"
-    login_password: "{{ postgres_admin_password }}"
-    login_db: "{{ postgres_admin_database }}"
-    query:
-      - |
-        REVOKE ALL PRIVILEGES
-        ON DATABASE "{{ database.name }}"
-        FROM PUBLIC;
-
-      - |
-        GRANT CONNECT
-        ON DATABASE "{{ database.name }}"
-        TO "{{ database.roles.migrator.name }}";
-
-      - |
-        GRANT CONNECT
-        ON DATABASE "{{ database.name }}"
-        TO "{{ database.roles.runtime.name }}";
-  no_log: true
-
 - name: Configure schema privileges
   community.postgresql.postgresql_query:
     login_host: "{{ postgres_host }}"
@@ -99,6 +75,71 @@
         GRANT USAGE, SELECT
         ON ALL SEQUENCES IN SCHEMA "{{ database.schema }}"
         TO "{{ database.roles.runtime.name }}";
+  when: database.extensions | default([]) | length == 0
+  no_log: true
+
+- name: Configure application privileges in schemas containing extensions
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query:
+      - |
+        DO $permissions$
+        DECLARE
+          object RECORD;
+          column_list TEXT;
+          runtime_role CONSTANT TEXT := '{{ database.roles.runtime.name }}';
+        BEGIN
+          FOR object IN
+            SELECT c.oid, c.relname, c.relkind, n.nspname, e.objid IS NOT NULL AS extension_member
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            LEFT JOIN pg_catalog.pg_depend e
+              ON e.classid = 'pg_catalog.pg_class'::regclass AND e.objid = c.oid
+              AND e.refclassid = 'pg_catalog.pg_extension'::regclass AND e.deptype = 'e'
+            WHERE n.nspname = '{{ database.schema }}'
+              AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+              AND (e.objid IS NOT NULL OR c.relowner = '{{ database.roles.migrator.name }}'::regrole)
+          LOOP
+            IF object.relkind = 'S' THEN
+              EXECUTE format('REVOKE ALL ON SEQUENCE %I.%I FROM PUBLIC, %I',
+                             object.nspname, object.relname, runtime_role);
+              IF NOT object.extension_member THEN
+                EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %I.%I TO %I',
+                               object.nspname, object.relname, runtime_role);
+              END IF;
+            ELSIF object.extension_member THEN
+              -- Keep extension-provided read access, including spatial reference data.
+              EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER
+                              ON TABLE %I.%I FROM PUBLIC, %I',
+                             object.nspname, object.relname, runtime_role);
+              SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum)
+              INTO column_list
+              FROM pg_catalog.pg_attribute
+              WHERE attrelid = object.oid AND attnum > 0 AND NOT attisdropped;
+              IF column_list IS NOT NULL THEN
+                EXECUTE format('REVOKE INSERT (%1$s), UPDATE (%1$s), REFERENCES (%1$s)
+                                ON TABLE %2$I.%3$I FROM PUBLIC, %4$I',
+                               column_list, object.nspname, object.relname, runtime_role);
+              END IF;
+            ELSE
+              EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC, %I',
+                             object.nspname, object.relname, runtime_role);
+              EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %I.%I TO %I',
+                             object.nspname, object.relname, runtime_role);
+            END IF;
+          END LOOP;
+        END;
+        $permissions$;
+      - |
+        ALTER ROLE "{{ database.roles.migrator.name }}" IN DATABASE "{{ database.name }}"
+          SET search_path TO "{{ database.schema }}";
+        ALTER ROLE "{{ database.roles.runtime.name }}" IN DATABASE "{{ database.name }}"
+          SET search_path TO "{{ database.schema }}";
+  when: database.extensions | default([]) | length > 0
   no_log: true
 
 - name: Configure existing migration object privileges

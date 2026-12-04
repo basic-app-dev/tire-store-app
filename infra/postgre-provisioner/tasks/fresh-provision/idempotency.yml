@@ -68,6 +68,18 @@
       - fresh_data_before.rowcount | int == 3
     fail_msg: "Failed to prepare idempotency test records."
 
+- name: Seed excessive database grants for repeated provisioning to remove
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      GRANT CREATE, TEMPORARY ON DATABASE "{{ database.name }}"
+      TO "{{ database.roles.migrator.name }}", "{{ database.roles.runtime.name }}";
+  no_log: true
+
 - name: Repeat PostgreSQL hardening
   ansible.builtin.include_tasks:
     file: "{{ playbook_dir }}/../tasks/provision/harden.yml"
