@@ -1,0 +1,16 @@
+---
+database:
+  name: automotive_operations_db
+  schema: automotive_operations
+  migration_schema: flyway_metadata
+
+  roles:
+    migrator:
+      name: automotive_operations_migrator
+      password_env: AUTOMOTIVE_OPERATIONS_MIGRATOR_PASSWORD
+
+    runtime:
+      name: automotive_operations_app
+      password_env: AUTOMOTIVE_OPERATIONS_APP_PASSWORD
+
+  extensions: []
