@@ -29,6 +29,28 @@ spring:
     init:
       mode: never
 
+  flyway:
+    enabled: true
+
+    url: ${IDENTITY_ACCESS_DB_URL}
+    user: ${IDENTITY_ACCESS_MIGRATOR_USERNAME}
+    password: ${IDENTITY_ACCESS_MIGRATOR_PASSWORD}
+
+    locations: classpath:db/migration
+
+    default-schema: flyway_metadata
+    schemas:
+      - flyway_metadata
+      - identity_access
+
+    table: flyway_schema_history
+    create-schemas: false
+
+    validate-on-migrate: true
+    clean-disabled: true
+    baseline-on-migrate: false
+    out-of-order: false
+
 server:
   port: 8096
 
