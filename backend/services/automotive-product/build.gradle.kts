@@ -34,6 +34,12 @@ dependencies {
 	// Database migrations
     implementation("org.springframework.boot:spring-boot-starter-flyway")
     runtimeOnly("org.flywaydb:flyway-database-postgresql")
+
+	// PostgreSQL integration testing
+	testImplementation("org.testcontainers:testcontainers-postgresql")
+	testImplementation("org.testcontainers:testcontainers-junit-jupiter")
+	testImplementation("org.springframework.boot:spring-boot-testcontainers")
+	testImplementation("org.flywaydb:flyway-core")
 }
 
 tasks.withType<Test> {
