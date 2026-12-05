@@ -41,7 +41,9 @@ services:
     container_name: tire-store-keycloak
     image: quay.io/keycloak/keycloak:26.8.2
 
-    command: ["start-dev"]
+    command:
+      - start-dev
+      - --import-realm
 
     environment:
       KC_DB: postgres
@@ -66,6 +68,9 @@ services:
 
     networks:
       - tire-store-net
+
+    volumes:
+      - ./keycloak/carzoneauto-realm.json:/opt/keycloak/data/import/carzoneauto-realm.json:ro
 
     healthcheck:
       test:
