@@ -342,7 +342,7 @@ CREATE TABLE identity_access.employee_lifecycle_audit_log (
 
 CREATE INDEX idx_emp_audit_employee ON identity_access.employee_lifecycle_audit_log (employee_id, created_at DESC);
 
--- 6. Durable Preferred-Store Switch Attempts (P11-DEC-04)
+-- 6. Durable Preferred-Store Switch Attempts (P11-DEC-04, P11-DEC-20, P11-DEC-21)
 CREATE TABLE identity_access.preferred_store_switch_attempts (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     customer_id UUID NOT NULL REFERENCES identity_access.customers(id) ON DELETE CASCADE,
@@ -358,10 +358,14 @@ CREATE TABLE identity_access.preferred_store_switch_attempts (
         'PENDING',
         'CART_RESET_CONFIRMED',
         'PREFERRED_STORE_UPDATED',
+        'RECONCILING_ABORT',
         'COMPLETED',
         'REJECTED',
         'FAILED'
     )),
+    reconciled_store_id UUID,
+    cart_reset_applied_at TIMESTAMPTZ,
+    fence_released_at TIMESTAMPTZ,
     failure_reason VARCHAR(128),
     worker_owner VARCHAR(128),
     lease_expires_at TIMESTAMPTZ,
@@ -374,11 +378,11 @@ CREATE TABLE identity_access.preferred_store_switch_attempts (
 
 CREATE UNIQUE INDEX uq_active_store_switch_customer
     ON identity_access.preferred_store_switch_attempts (customer_id)
-    WHERE status IN ('PENDING', 'CART_RESET_CONFIRMED', 'PREFERRED_STORE_UPDATED');
+    WHERE status IN ('PENDING', 'CART_RESET_CONFIRMED', 'PREFERRED_STORE_UPDATED', 'RECONCILING_ABORT');
 
 CREATE INDEX idx_store_switch_recovery_poll
     ON identity_access.preferred_store_switch_attempts (status, lease_expires_at, expires_at)
-    WHERE status IN ('PENDING', 'CART_RESET_CONFIRMED', 'PREFERRED_STORE_UPDATED');
+    WHERE status IN ('PENDING', 'CART_RESET_CONFIRMED', 'PREFERRED_STORE_UPDATED', 'RECONCILING_ABORT');
 
 -- 7. Store-Scoped Employee Role Assignments (References application-owned employees.id)
 CREATE TABLE identity_access.store_role_assignments (
