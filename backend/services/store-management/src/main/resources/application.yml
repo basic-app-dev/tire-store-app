@@ -24,6 +24,24 @@ spring:
     init:
       mode: never
 
+  flyway:
+    enabled: true
+    url: ${spring.datasource.url}
+    user: ${STORE_MANAGEMENT_MIGRATOR_USERNAME:store_management_migrator}
+    password: ${STORE_MANAGEMENT_MIGRATOR_PASSWORD}
+    locations: classpath:db/migration
+    # Qualify domain objects with store_management in migration SQL. Flyway defaults to the history schema.
+    default-schema: flyway_metadata
+    schemas:
+      - flyway_metadata
+      - store_management
+    table: flyway_schema_history
+    create-schemas: false
+    validate-on-migrate: true
+    clean-disabled: true
+    baseline-on-migrate: false
+    out-of-order: false
+
 server:
   port: 8098
 
