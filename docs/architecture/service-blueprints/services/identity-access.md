@@ -5,7 +5,7 @@
 > **Primary Authority**: Separated Customer & Employee Profiles, OIDC `(iss, sub)` $\to$ Application UUID Resolution, Application-Managed Employee Provisioning & Lifecycle, Customer Preferred Store & Switch Orchestration, Store-Scoped & Global Staff RBAC, and Customer Virtual Garage
 > **Storage**: PostgreSQL (`identity_access_db` / `identity_access`)
 > **Substantive Modules**: 2 Modules (`IAM` + `Customer Garage`)
-> **Total Activities Owned**: 16 Activities (`ACT-IDN-001`–`ACT-IDN-016`) + Recovery/Sync Workers + Restricted `super_admin` Bootstrap
+> **Total Activities Owned**: 17 Activities (`ACT-IDN-001`–`ACT-IDN-017`) + Recovery/Sync Workers + Restricted `super_admin` Bootstrap
 
 ---
 
@@ -35,7 +35,7 @@ identity-access (Port 8096)
 ### 2.1 Module 1: Identity & Access Management (IAM) Module
 
 - **ACT-IDN-001**: Synchronize Authenticated Customer Profile (`POST /api/v1/identity/customers/sync`, CUSTOMER) | SLO: < 45 ms.
-  - **Contract**: Extracts `(iss, sub)` and server-controlled `customer` classification strictly from verified Keycloak JWT (conflicts fail closed `403`). Acquires length-prefixed `(iss, sub)` advisory lock before checking `employees` (`409 ACCOUNT_TYPE_CONFLICT`), upserts `customers` (`is_active = TRUE` enforced; disabled customers cannot self-reactivate), and returns `customer_id`, profile, and `onboarding_status`.
+  - **Contract (`P11-DEC-01`, `P11-DEC-05`, `P11-DEC-23`)**: Extracts `(iss, sub)` and server-controlled `customer` classification strictly from verified Keycloak JWT (conflicts fail closed `403`). Acquires length-prefixed `(iss, sub)` advisory lock before checking `employees` (`409 ACCOUNT_TYPE_CONFLICT`). On initial creation, initializes `customers` (`is_active = TRUE`, `first_name`, `last_name`, verified `email`, optional `phone_number`). On subsequent syncs, **never** overwrites application-owned `first_name`, `last_name`, or `phone_number`; may update `email` only when `email_verified = TRUE` and newer than existing claim `iat` (never auto-linking different identities by email; disabled customers cannot self-reactivate), and returns `customer_id`, profile, and `onboarding_status`.
 - **ACT-IDN-002**: Assign Store-Scoped Employee Role (`POST /api/v1/identity/admin/employees/{id}/store-roles`, STAFF: `store_manager` / `super_admin`) | SLO: < 60 ms.
   - **Contract (`P11-DEC-16`, `P11-DEC-18`)**: Validate `store_id` via `store-management` REST **outside** the DB mutation TX. In the local TX, acquire `'emp-authz:{id}'` for `caller_id` and `target_id` in canonical UUID ascending order (once if equal) + deterministic `SELECT ... FOR UPDATE` locks, then revalidate caller `ACTIVE` + scope and target eligibility (`employees` row exists, `account_status != 'INACTIVE'`, `409`). `store_manager` may assign **`shop_worker` only** within their own active assigned `store_id`s (cannot grant `store_manager` or `super_admin`); only `ACTIVE` `super_admin` may grant `store_manager` at any store. Enforces `uq_active_employee_store_role` and records `assigned_by_employee_id`, `assigned_at`.
 - **ACT-IDN-003**: Revoke Store-Scoped Employee Role (`DELETE /api/v1/identity/admin/employees/{id}/store-roles/{roleId}`, STAFF: `store_manager` / `super_admin`) | SLO: < 50 ms.
@@ -75,6 +75,8 @@ identity-access (Port 8096)
   - **Resend Invitation**: Validates caller authorization and checks `employees.account_status = 'PENDING_INVITATION'` (`409` if `ACTIVE` or `INACTIVE`) before enqueueing `RESEND_INVITATION` (`expected_lifecycle_version = current`).
 - **ACT-IDN-016**: Get Employee Provisioning Attempt Status (`GET /api/v1/identity/admin/employees/provisioning-attempts/{attemptId}`, STAFF: `store_manager` / `super_admin`) | SLO: < 25 ms.
   - **Contract**: Returns current `status`, `employee_id`, `failure_reason`, and timestamps scoped to caller's store/global authority.
+- **ACT-IDN-017**: Update Authenticated Customer Profile (`PATCH /api/v1/identity/customers/me`, CUSTOMER) | SLO: < 40 ms.
+  - **Contract (`P11-DEC-19`, `P11-DEC-23`)**: Requires authenticated `CUSTOMER` with `is_active = TRUE` and completed mandatory preferred-store onboarding (`409 PREFERRED_STORE_REQUIRED` / `PREFERRED_STORE_INACTIVE` / `STORE_SWITCH_INPROGRESS` before onboarding). Resolves `customer_id` strictly from verified `(iss, sub)`. Allows updating **only** `firstName`, `lastName`, and `phoneNumber` (`PATCH` semantics: omitted fields remain unchanged; explicit `null` clears nullable `phoneNumber` and is rejected for required `firstName`/`lastName`; unknown or immutable fields `id`, `identity_issuer`, `identity_subject`, `account_type`, `is_active`, `email`, `preferred_store_id`, roles, timestamps are rejected `400`/`422`). Updates `updated_at = NOW()` in one local PostgreSQL TX (last-writer-wins on `first_name`/`last_name`/`phone_number` under row lock, isolated from `ACT-IDN-001` email sync) and returns updated `CustomerProfileResponse`. Email and password changes remain Keycloak-owned flows.
 
 ### 2.2 Background Workers & Restricted Bootstrap (`P11-DEC-04`, `P11-DEC-06`, `P11-DEC-09`, `P11-DEC-10`)
 
