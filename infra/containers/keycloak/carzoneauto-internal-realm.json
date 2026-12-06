@@ -1,6 +1,6 @@
 {
-  "realm": "carzoneauto",
-  "displayName": "CarZone Auto",
+  "realm": "carzoneauto-internal",
+  "displayName": "CarZone Auto - Employee",
   "enabled": true,
   "sslRequired": "external",
   "registrationAllowed": false,

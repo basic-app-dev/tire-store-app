@@ -40,38 +40,29 @@ services:
   keycloak:
     container_name: tire-store-keycloak
     image: quay.io/keycloak/keycloak:26.8.2
-
     command:
       - start-dev
       - --import-realm
-
     environment:
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak_db
       KC_DB_USERNAME: keycloak
       KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?Required}
-
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME:?Required}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Required}
-
       KC_HOSTNAME: http://localhost:${KEYCLOAK_PORT:-8083}
-
       KC_HEALTH_ENABLED: "true"
       KC_METRICS_ENABLED: "true"
-
     depends_on:
       postgres:
         condition: service_healthy
-
     ports:
       - "127.0.0.1:${KEYCLOAK_PORT:-8083}:8080"
-
     networks:
       - tire-store-net
-
     volumes:
-      - ./keycloak/carzoneauto-realm.json:/opt/keycloak/data/import/carzoneauto-realm.json:ro
-
+      - ./keycloak/carzoneauto-external-realm.json:/opt/keycloak/data/import/carzoneauto-external-realm.json:ro
+      - ./keycloak/carzoneauto-internal-realm.json:/opt/keycloak/data/import/carzoneauto-internal-realm.json:ro
     healthcheck:
       test:
         - CMD
@@ -82,9 +73,7 @@ services:
       timeout: 5s
       retries: 5
       start_period: 120s
-
     mem_limit: 1g
-
     restart: unless-stopped
 
   automotive-operations:
