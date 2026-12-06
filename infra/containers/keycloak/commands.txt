@@ -1,0 +1,50 @@
+# Login Keycload Admin cli
+docker exec -it tire-store-keycloak \                                       
+  /opt/keycloak/bin/kcadm.sh config credentials \
+  --server http://localhost:8080 \
+  --realm master \
+  --user admin
+
+
+# Check realm client scope and mappers
+docker exec tire-store-keycloak \
+  /opt/keycloak/bin/kcadm.sh get client-scopes \
+  -r carzoneauto-internal \
+  | jq '.[] | select(.name == "carzoneauto-end-user")'
+
+
+# JWT decoding function
+decode_jwt() {
+  python3 -c '
+import sys, json, base64
+
+token = sys.stdin.read().strip()
+payload = token.split(".")[1]
+payload += "=" * (-len(payload) % 4)
+
+print(json.dumps(
+    json.loads(base64.urlsafe_b64decode(payload)),
+    indent=2
+))
+'
+}
+
+# Test the customer JWT
+read -rs "CUSTOMER_PASSWORD?Customer password: "
+echo
+
+CUSTOMER_TOKEN=$(curl -fsS -X POST \
+  "http://localhost:8083/realms/carzoneauto-external/protocol/openid-connect/token" \
+  -d "grant_type=password" \
+  -d "client_id=test-customer-jwt" \
+  -d "username=jwt-test-customer" \
+  --data-urlencode "password=$CUSTOMER_PASSWORD" \
+  | jq -er '.access_token')
+
+unset CUSTOMER_PASSWORD
+
+
+# Inspect the required customer JWT claims
+printf '%s' "$CUSTOMER_TOKEN" \
+  | decode_jwt \
+  | jq '{iss, sub, aud, exp, iat, account_type, azp}'
