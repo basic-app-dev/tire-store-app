@@ -39,7 +39,10 @@ services:
 
   keycloak:
     container_name: tire-store-keycloak
-    image: quay.io/keycloak/keycloak:26.8.2
+    image: tire-store/keycloak:26.8.2
+    build:
+      context: ./keycloak
+      dockerfile: Dockerfile
     command:
       - start-dev
       - --import-realm
