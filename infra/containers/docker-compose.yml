@@ -37,12 +37,61 @@ services:
 
     restart: unless-stopped
 
+  keycloak:
+    container_name: tire-store-keycloak
+    image: tire-store/keycloak:26.8.2
+    build:
+      context: ./keycloak
+      dockerfile: Dockerfile
+    command:
+      - start-dev
+      - --import-realm
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak_db
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?Required}
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME:?Required}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Required}
+      KC_HOSTNAME: http://localhost:${KEYCLOAK_PORT:-8083}
+      KC_HEALTH_ENABLED: "true"
+      KC_METRICS_ENABLED: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${KEYCLOAK_PORT:-8083}:8080"
+    networks:
+      - tire-store-net
+    volumes:
+      - ./keycloak/carzoneauto-external-realm.json:/opt/keycloak/data/import/carzoneauto-external-realm.json:ro
+      - ./keycloak/carzoneauto-internal-realm.json:/opt/keycloak/data/import/carzoneauto-internal-realm.json:ro
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - "{ printf 'HEAD /health/ready HTTP/1.0\\r\\n\\r\\n' >&0; grep 'HTTP/1.0 200'; } 0<>/dev/tcp/localhost/9000"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+    mem_limit: 1g
+    restart: unless-stopped
+
   automotive-operations:
     container_name: tire-store-automotive-operations
     image: tire-store/automotive-operations:latest
     build:
       context: ../../backend/services/automotive-operations
       dockerfile: Dockerfile
+    env_file:
+      - ../../backend/services/automotive-operations/.env
+    environment:
+      AUTOMOTIVE_OPERATIONS_DB_URL: jdbc:postgresql://postgres:5432/automotive_operations_db
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "8091:8091"
     networks:
@@ -58,19 +107,34 @@ services:
   automotive-product:
     container_name: tire-store-automotive-product
     image: tire-store/automotive-product:latest
+
     build:
       context: ../../backend/services/automotive-product
       dockerfile: Dockerfile
+
+    env_file:
+      - ../../backend/services/automotive-product/.env
+
+    environment:
+      AUTOMOTIVE_PRODUCT_DB_URL: jdbc:postgresql://postgres:5432/automotive_product_db
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
     ports:
       - "8092:8092"
+
     networks:
       - tire-store-net
+
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8092/actuator/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 3
       start_period: 15s
+
     restart: unless-stopped
 
   vehicle-sales:
@@ -133,6 +197,13 @@ services:
     build:
       context: ../../backend/services/identity-access
       dockerfile: Dockerfile
+    env_file:
+      - ../../backend/services/identity-access/.env
+    environment:
+      IDENTITY_ACCESS_DB_URL: jdbc:postgresql://postgres:5432/identity_access_db
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "8096:8096"
     networks:

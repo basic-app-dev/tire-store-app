@@ -1,4 +1,5 @@
 # Multi-stage Dockerfile for automotive-operations service
+
 # Stage 1: Build & Package
 FROM eclipse-temurin:25-jdk AS builder
 
@@ -9,7 +10,7 @@ COPY gradle/ gradle/
 COPY gradlew settings.gradle.kts build.gradle.kts ./
 RUN chmod +x gradlew
 
-# Copy source code and build executable Spring Boot JAR with tests
+# Copy source code and build executable Spring Boot JAR
 COPY src/ src/
 RUN ./gradlew bootJar --no-daemon
 
@@ -17,6 +18,11 @@ RUN ./gradlew bootJar --no-daemon
 FROM eclipse-temurin:25-jre AS runner
 
 WORKDIR /app
+
+# Install curl for container healthchecks
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends curl && \
+    rm -rf /var/lib/apt/lists/*
 
 # Create unprivileged system user & group
 RUN groupadd -r appgroup -g 1001 && \

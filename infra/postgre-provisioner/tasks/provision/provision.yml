@@ -1,0 +1,62 @@
+
+---
+- name: Create service PostgreSQL roles
+  community.postgresql.postgresql_user:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    name: "{{ item.name }}"
+    password: "{{ lookup('ansible.builtin.env', item.password_env) }}"
+    role_attr_flags: "LOGIN,NOSUPERUSER,NOCREATEDB,NOCREATEROLE,NOREPLICATION,NOBYPASSRLS"
+    state: present
+  loop:
+    - "{{ database.roles.migrator }}"
+    - "{{ database.roles.runtime }}"
+  no_log: true
+
+- name: Create service database
+  community.postgresql.postgresql_db:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    maintenance_db: "{{ postgres_admin_database }}"
+    name: "{{ database.name }}"
+    owner: "{{ postgres_admin_user }}"
+    template: template0
+    state: present
+
+- name: Create service schema
+  community.postgresql.postgresql_schema:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    name: "{{ database.schema }}"
+    owner: "{{ postgres_admin_user }}"
+    state: present
+
+- name: Create migration metadata schema
+  community.postgresql.postgresql_schema:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    name: "{{ database.migration_schema }}"
+    owner: "{{ postgres_admin_user }}"
+    state: present
+
+- name: Install required PostgreSQL extensions
+  community.postgresql.postgresql_ext:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    name: "{{ item }}"
+    state: present
+  loop: "{{ database.extensions | default([]) }}"

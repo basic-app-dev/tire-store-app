@@ -1,0 +1,93 @@
+---
+- name: Capture PostgreSQL infrastructure snapshot
+  hosts: localhost
+  gather_facts: false
+
+  vars:
+    snapshot_stage: standalone
+
+  tasks:
+    - name: Validate PostgreSQL connection configuration
+      ansible.builtin.assert:
+        that:
+          - postgres_host | length > 0
+          - postgres_port | int > 0
+          - postgres_port | int <= 65535
+          - postgres_admin_user | length > 0
+          - postgres_admin_password | length > 0
+        fail_msg: "Invalid PostgreSQL connection configuration."
+      no_log: true
+
+    - name: Validate snapshot stage
+      ansible.builtin.assert:
+        that:
+          - snapshot_stage in ['standalone', 'before', 'after', 'failed']
+        fail_msg: "Invalid snapshot stage."
+
+    - name: Initialize snapshot metadata
+      ansible.builtin.set_fact:
+        snapshot_id: >-
+          {{
+            execution_id
+            | default(
+                now(utc=true, fmt='%Y%m%dT%H%M%S%fZ')
+              )
+          }}
+        snapshot_captured_at: >-
+          {{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}
+
+    - name: Validate snapshot identifier
+      ansible.builtin.assert:
+        that:
+          - snapshot_id is match('^[A-Za-z0-9_-]{1,128}$')
+        fail_msg: "Invalid snapshot identifier."
+
+    - name: Configure snapshot output directory
+      ansible.builtin.set_fact:
+        snapshot_output_directory: >-
+          {{ playbook_dir }}/../snapshots/{{ snapshot_id }}
+
+    - name: Check snapshot output path
+      ansible.builtin.stat:
+        path: "{{ snapshot_output_directory }}/{{ snapshot_stage }}.html"
+      register: existing_snapshot
+
+    - name: Prevent accidental snapshot overwrite
+      ansible.builtin.assert:
+        that:
+          - not existing_snapshot.stat.exists
+        fail_msg: "Snapshot already exists."
+
+    - name: Inspect PostgreSQL instance
+      ansible.builtin.import_tasks:
+        ../tasks/snapshot/instance.yml
+
+    - name: Verify supported PostgreSQL version
+      ansible.builtin.assert:
+        that:
+          - snapshot_instance.server_version_num | int >= 160000
+        fail_msg: "PostgreSQL 16 or newer is required."
+
+    - name: Inspect PostgreSQL databases
+      ansible.builtin.import_tasks:
+        ../tasks/snapshot/databases.yml
+
+    - name: Inspect PostgreSQL roles
+      ansible.builtin.import_tasks:
+        ../tasks/snapshot/roles.yml
+
+    - name: Inspect PostgreSQL schemas
+      ansible.builtin.import_tasks:
+        ../tasks/snapshot/schemas.yml
+
+    - name: Inspect PostgreSQL objects
+      ansible.builtin.import_tasks:
+        ../tasks/snapshot/objects.yml
+
+    - name: Inspect PostgreSQL privileges
+      ansible.builtin.import_tasks:
+        ../tasks/snapshot/privileges.yml
+
+    - name: Export PostgreSQL snapshot
+      ansible.builtin.import_tasks:
+        ../tasks/snapshot/export.yml

@@ -1,0 +1,49 @@
+---
+- name: Inspect PostgreSQL service role attributes
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      SELECT
+        rolname,
+        rolcanlogin,
+        rolsuper,
+        rolcreatedb,
+        rolcreaterole,
+        rolreplication,
+        rolbypassrls
+      FROM pg_catalog.pg_roles
+      WHERE rolname IN (%(migrator)s, %(runtime)s)
+      ORDER BY rolname;
+    named_args:
+      migrator: "{{ database.roles.migrator.name }}"
+      runtime: "{{ database.roles.runtime.name }}"
+  register: service_roles
+  changed_when: false
+  no_log: true
+
+- name: Assert both service roles exist
+  ansible.builtin.assert:
+    that:
+      - service_roles.query_result | length == 2
+    fail_msg: "One or more required service roles are missing."
+
+- name: Assert service role security attributes
+  ansible.builtin.assert:
+    that:
+      - item.rolcanlogin
+      - not item.rolsuper
+      - not item.rolcreatedb
+      - not item.rolcreaterole
+      - not item.rolreplication
+      - not item.rolbypassrls
+    fail_msg: >-
+      Role {{ item.rolname }} has incorrect security attributes.
+    success_msg: >-
+      Role {{ item.rolname }} passed security attribute verification.
+  loop: "{{ service_roles.query_result }}"
+  loop_control:
+    label: "{{ item.rolname }}"

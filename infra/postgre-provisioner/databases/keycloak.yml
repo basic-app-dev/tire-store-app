@@ -1,0 +1,11 @@
+---
+database:
+  name: keycloak_db
+  schema: public
+
+  roles:
+    owner:
+      name: keycloak
+      password_env: KEYCLOAK_DB_PASSWORD
+
+  extensions: []

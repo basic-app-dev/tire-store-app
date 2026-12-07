@@ -1,0 +1,36 @@
+---
+- name: Verify PostgreSQL database
+  hosts: localhost
+  gather_facts: false
+
+  vars_files:
+    - "../databases/{{ service }}.yml"
+
+  tasks:
+    - name: Validate configuration
+      ansible.builtin.import_tasks: ../tasks/validate.yml
+
+    - name: Verify service authentication
+      ansible.builtin.import_tasks: ../tasks/verification/authentication.yml
+
+    - name: Verify service role attributes
+      ansible.builtin.import_tasks: ../tasks/verification/roles.yml
+
+    - name: Verify service ownership
+      ansible.builtin.import_tasks: ../tasks/verification/ownership.yml
+
+    - name: Verify service privileges
+      ansible.builtin.import_tasks: ../tasks/verification/privileges.yml
+
+    - name: Verify service operations
+      ansible.builtin.import_tasks: ../tasks/verification/operations.yml
+
+    - name: Verify service isolation
+      ansible.builtin.import_tasks: ../tasks/verification/isolation.yml
+
+    - name: Report verification result
+      ansible.builtin.debug:
+        msg: >-
+          Database {{ database.name }} passed authentication,
+          role attribute, ownership, privilege,
+          operation, and isolation checks.

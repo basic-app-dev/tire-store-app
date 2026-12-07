@@ -1,0 +1,326 @@
+---
+- name: Inspect effective database privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      SELECT
+        d.datname AS database_name,
+        r.rolname AS role_name,
+        r.rolcanlogin AS can_login,
+        d.datallowconn AS allows_connections,
+        has_database_privilege(
+          r.oid, d.oid, 'CONNECT'
+        ) AS can_connect,
+        has_database_privilege(
+          r.oid, d.oid, 'CREATE'
+        ) AS can_create,
+        has_database_privilege(
+          r.oid, d.oid, 'TEMP'
+        ) AS can_create_temp
+      FROM pg_catalog.pg_database d
+      CROSS JOIN pg_catalog.pg_roles r
+      ORDER BY d.datname, r.rolname;
+  register: database_access_query
+  changed_when: false
+  no_log: true
+
+- name: Store effective database privileges
+  ansible.builtin.set_fact:
+    snapshot_database_access: >-
+      {{ database_access_query.query_result }}
+
+- name: Inspect database access control lists
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      SELECT
+        d.datname AS database_name,
+        CASE
+          WHEN a.grantee = 0 THEN 'PUBLIC'
+          ELSE pg_get_userbyid(a.grantee)
+        END AS grantee,
+        pg_get_userbyid(a.grantor) AS grantor,
+        a.privilege_type,
+        a.is_grantable,
+        d.datacl IS NULL AS uses_default_acl
+      FROM pg_catalog.pg_database d
+      CROSS JOIN LATERAL aclexplode(
+        COALESCE(
+          d.datacl,
+          acldefault('d', d.datdba)
+        )
+      ) a
+      ORDER BY d.datname, grantee, a.privilege_type;
+  register: database_acl_query
+  changed_when: false
+  no_log: true
+
+- name: Store database access control lists
+  ansible.builtin.set_fact:
+    snapshot_database_acl: >-
+      {{ database_acl_query.query_result }}
+
+- name: Inspect effective schema privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ item }}"
+    query: |
+      SELECT
+        current_database() AS database_name,
+        n.nspname AS schema_name,
+        r.rolname AS role_name,
+        has_schema_privilege(
+          r.oid, n.oid, 'USAGE'
+        ) AS can_use,
+        has_schema_privilege(
+          r.oid, n.oid, 'CREATE'
+        ) AS can_create
+      FROM pg_catalog.pg_namespace n
+      CROSS JOIN pg_catalog.pg_roles r
+      WHERE LEFT(n.nspname, 3) != 'pg_'
+        AND n.nspname != 'information_schema'
+      ORDER BY n.nspname, r.rolname;
+  loop: "{{ snapshot_connectable_databases }}"
+  loop_control:
+    label: "{{ item }}"
+  register: schema_access_query
+  changed_when: false
+  no_log: true
+
+- name: Store effective schema privileges
+  ansible.builtin.set_fact:
+    snapshot_schema_access: >-
+      {{
+        schema_access_query.results
+        | map(attribute='query_result')
+        | flatten
+        | list
+      }}
+
+- name: Inspect schema access control lists
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ item }}"
+    query: |
+      SELECT
+        current_database() AS database_name,
+        n.nspname AS schema_name,
+        CASE
+          WHEN a.grantee = 0 THEN 'PUBLIC'
+          ELSE pg_get_userbyid(a.grantee)
+        END AS grantee,
+        pg_get_userbyid(a.grantor) AS grantor,
+        a.privilege_type,
+        a.is_grantable,
+        n.nspacl IS NULL AS uses_default_acl
+      FROM pg_catalog.pg_namespace n
+      CROSS JOIN LATERAL aclexplode(
+        COALESCE(
+          n.nspacl,
+          acldefault('n', n.nspowner)
+        )
+      ) a
+      WHERE LEFT(n.nspname, 3) != 'pg_'
+        AND n.nspname != 'information_schema'
+      ORDER BY n.nspname, grantee, a.privilege_type;
+  loop: "{{ snapshot_connectable_databases }}"
+  loop_control:
+    label: "{{ item }}"
+  register: schema_acl_query
+  changed_when: false
+  no_log: true
+
+- name: Store schema access control lists
+  ansible.builtin.set_fact:
+    snapshot_schema_acl: >-
+      {{
+        schema_acl_query.results
+        | map(attribute='query_result')
+        | flatten
+        | list
+      }}
+
+- name: Inspect effective table and view privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ item }}"
+    query: |
+      SELECT
+        current_database() AS database_name,
+        n.nspname AS schema_name,
+        c.relname AS object_name,
+        r.rolname AS role_name,
+        has_table_privilege(
+          r.oid, c.oid, 'SELECT'
+        ) AS can_select,
+        has_table_privilege(
+          r.oid, c.oid, 'INSERT'
+        ) AS can_insert,
+        has_table_privilege(
+          r.oid, c.oid, 'UPDATE'
+        ) AS can_update,
+        has_table_privilege(
+          r.oid, c.oid, 'DELETE'
+        ) AS can_delete,
+        has_table_privilege(
+          r.oid, c.oid, 'TRUNCATE'
+        ) AS can_truncate,
+        has_table_privilege(
+          r.oid, c.oid, 'REFERENCES'
+        ) AS can_reference,
+        has_table_privilege(
+          r.oid, c.oid, 'TRIGGER'
+        ) AS can_create_trigger
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n
+        ON n.oid = c.relnamespace
+      CROSS JOIN pg_catalog.pg_roles r
+      WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+        AND LEFT(n.nspname, 3) != 'pg_'
+        AND n.nspname != 'information_schema'
+      ORDER BY n.nspname, c.relname, r.rolname;
+  loop: "{{ snapshot_connectable_databases }}"
+  loop_control:
+    label: "{{ item }}"
+  register: table_access_query
+  changed_when: false
+  no_log: true
+
+- name: Store effective table privileges
+  ansible.builtin.set_fact:
+    snapshot_table_access: >-
+      {{
+        table_access_query.results
+        | map(attribute='query_result')
+        | flatten
+        | list
+      }}
+
+- name: Inspect effective sequence privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ item }}"
+    query: |
+      SELECT
+        current_database() AS database_name,
+        n.nspname AS schema_name,
+        c.relname AS sequence_name,
+        r.rolname AS role_name,
+        has_sequence_privilege(
+          r.oid, c.oid, 'USAGE'
+        ) AS can_use,
+        has_sequence_privilege(
+          r.oid, c.oid, 'SELECT'
+        ) AS can_select,
+        has_sequence_privilege(
+          r.oid, c.oid, 'UPDATE'
+        ) AS can_update
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n
+        ON n.oid = c.relnamespace
+      CROSS JOIN pg_catalog.pg_roles r
+      WHERE c.relkind = 'S'
+        AND LEFT(n.nspname, 3) != 'pg_'
+        AND n.nspname != 'information_schema'
+      ORDER BY n.nspname, c.relname, r.rolname;
+  loop: "{{ snapshot_connectable_databases }}"
+  loop_control:
+    label: "{{ item }}"
+  register: sequence_access_query
+  changed_when: false
+  no_log: true
+
+- name: Store effective sequence privileges
+  ansible.builtin.set_fact:
+    snapshot_sequence_access: >-
+      {{
+        sequence_access_query.results
+        | map(attribute='query_result')
+        | flatten
+        | list
+      }}
+
+- name: Inspect configured default privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ item }}"
+    query: |
+      SELECT
+        current_database() AS database_name,
+        COALESCE(n.nspname, '*') AS schema_name,
+        pg_get_userbyid(d.defaclrole) AS creator_role,
+        CASE d.defaclobjtype
+          WHEN 'r' THEN 'table'
+          WHEN 'S' THEN 'sequence'
+          WHEN 'f' THEN 'function'
+          WHEN 'T' THEN 'type'
+          WHEN 'n' THEN 'schema'
+          ELSE d.defaclobjtype::text
+        END AS object_type,
+        CASE
+          WHEN a.grantee = 0 THEN 'PUBLIC'
+          ELSE pg_get_userbyid(a.grantee)
+        END AS grantee,
+        pg_get_userbyid(a.grantor) AS grantor,
+        a.privilege_type,
+        a.is_grantable
+      FROM pg_catalog.pg_default_acl d
+      LEFT JOIN pg_catalog.pg_namespace n
+        ON n.oid = d.defaclnamespace
+      CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+      ORDER BY
+        schema_name,
+        creator_role,
+        object_type,
+        grantee,
+        a.privilege_type;
+  loop: "{{ snapshot_connectable_databases }}"
+  loop_control:
+    label: "{{ item }}"
+  register: default_privileges_query
+  changed_when: false
+  no_log: true
+
+- name: Store configured default privileges
+  ansible.builtin.set_fact:
+    snapshot_default_privileges: >-
+      {{
+        default_privileges_query.results
+        | map(attribute='query_result')
+        | flatten
+        | list
+      }}
+
+- name: Report PostgreSQL privilege inspection
+  ansible.builtin.debug:
+    msg:
+      - "Database access entries: {{ snapshot_database_access | length }}"
+      - "Database ACL entries: {{ snapshot_database_acl | length }}"
+      - "Schema access entries: {{ snapshot_schema_access | length }}"
+      - "Schema ACL entries: {{ snapshot_schema_acl | length }}"
+      - "Table access entries: {{ snapshot_table_access | length }}"
+      - "Sequence access entries: {{ snapshot_sequence_access | length }}"
+      - "Default privilege entries: {{ snapshot_default_privileges | length }}"

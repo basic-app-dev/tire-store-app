@@ -1,0 +1,26 @@
+---
+- name: Provision Keycloak PostgreSQL database
+  hosts: localhost
+  gather_facts: false
+
+  vars_files:
+    - "../../databases/keycloak.yml"
+
+  tasks:
+    - name: Validate Keycloak configuration
+      ansible.builtin.import_tasks: ../../tasks/keycloak/validate.yml
+
+    - name: Harden shared PostgreSQL infrastructure
+      ansible.builtin.import_tasks: ../../tasks/provision/harden.yml
+
+    - name: Provision Keycloak database infrastructure
+      ansible.builtin.import_tasks: ../../tasks/keycloak/provision.yml
+
+    - name: Configure Keycloak database permissions
+      ansible.builtin.import_tasks: ../../tasks/keycloak/permission.yml
+
+    - name: Report successful Keycloak provisioning
+      ansible.builtin.debug:
+        msg: >-
+          Database {{ database.name }} has been provisioned
+          for role {{ database.roles.owner.name }}.

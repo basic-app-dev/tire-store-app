@@ -1,0 +1,216 @@
+name: Database Integration Tests
+
+on:
+  workflow_call:
+    inputs:
+      database_services:
+        description: JSON array of database services
+        required: true
+        type: string
+
+      backend_services:
+        description: JSON array of backend services
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+
+  database-contract:
+
+    name: Database Contract - ${{ matrix.service }}
+
+    if: ${{ inputs.database_services != '[]' }}
+
+    runs-on: ubuntu-latest
+
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+
+      matrix:
+        service: ${{ fromJSON(inputs.database_services) }}
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: '25'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install provisioning dependencies
+        working-directory: infra/postgre-provisioner
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          ansible-galaxy collection install -r requirements.yml
+
+      - name: Verify Docker
+        run: docker info
+
+      - name: Run database contract tests
+        working-directory: infra/postgre-provisioner/db-integration-test
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          chmod +x gradlew
+
+          ./gradlew clean test \
+            "-Pservice=$SERVICE" \
+            --no-daemon \
+            --stacktrace
+
+      - name: Upload database test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: database-test-results-${{ matrix.service }}
+          path: |
+            infra/postgre-provisioner/db-integration-test/build/reports/tests/
+            infra/postgre-provisioner/db-integration-test/build/test-results/
+          retention-days: 14
+
+
+  service-persistence:
+
+    name: Service Persistence - ${{ matrix.service }}
+
+    if: ${{ inputs.backend_services != '[]' }}
+
+    runs-on: ubuntu-latest
+
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+
+      matrix:
+        service: ${{ fromJSON(inputs.backend_services) }}
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: '25'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install provisioning dependencies
+        working-directory: infra/postgre-provisioner
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          ansible-galaxy collection install -r requirements.yml
+
+      - name: Verify Docker
+        run: docker info
+
+      - name: Run service persistence tests
+        working-directory: backend/services/${{ matrix.service }}
+        run: |
+          chmod +x gradlew
+
+          ./gradlew clean test \
+            --no-daemon \
+            --stacktrace
+
+      - name: Upload service test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: service-test-results-${{ matrix.service }}
+          path: |
+            backend/services/${{ matrix.service }}/build/reports/tests/
+            backend/services/${{ matrix.service }}/build/test-results/
+          retention-days: 14
+
+
+  integration-result:
+
+    name: Database Integration Result
+
+    runs-on: ubuntu-latest
+
+    if: always()
+
+    needs:
+      - database-contract
+      - service-persistence
+
+    steps:
+
+      - name: Verify integration results
+        env:
+          DATABASE_SERVICES: ${{ inputs.database_services }}
+          BACKEND_SERVICES: ${{ inputs.backend_services }}
+          DATABASE_RESULT: ${{ needs.database-contract.result }}
+          BACKEND_RESULT: ${{ needs.service-persistence.result }}
+
+        run: |
+          verify_job() {
+            local name="$1"
+            local services="$2"
+            local result="$3"
+
+            echo "$name: $result"
+
+            if [[ "$services" == "[]" ]]; then
+
+              if [[ "$result" != "skipped" ]]; then
+                echo "$name should have been skipped"
+                exit 1
+              fi
+
+            elif [[ "$result" != "success" ]]; then
+
+              echo "$name was required but did not succeed"
+              exit 1
+
+            fi
+          }
+
+          verify_job \
+            "Database contract" \
+            "$DATABASE_SERVICES" \
+            "$DATABASE_RESULT"
+
+          verify_job \
+            "Service persistence" \
+            "$BACKEND_SERVICES" \
+            "$BACKEND_RESULT"
+
+          echo "All required database integration tests passed"

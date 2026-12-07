@@ -1,0 +1,65 @@
+---
+- name: Validate PostgreSQL connection configuration
+  ansible.builtin.assert:
+    that:
+      - postgres_host | length > 0
+      - postgres_port | int > 0
+      - postgres_port | int <= 65535
+      - postgres_admin_user | length > 0
+      - postgres_admin_password | length > 0
+    fail_msg: "Invalid PostgreSQL connection configuration."
+  no_log: true
+
+- name: Validate database configuration
+  ansible.builtin.assert:
+    that:
+      - database.name is match('^[a-z_][a-z0-9_]{0,62}$')
+      - database.schema is match('^[a-z_][a-z0-9_]{0,62}$')
+      - database.roles.migrator.name is match('^[a-z_][a-z0-9_]{0,62}$')
+      - database.roles.runtime.name is match('^[a-z_][a-z0-9_]{0,62}$')
+      - database.roles.migrator.name != database.roles.runtime.name
+      - database.roles.migrator.name != postgres_admin_user
+      - database.roles.runtime.name != postgres_admin_user
+      - database.name not in ['postgres', 'template0', 'template1']
+      - database.schema not in ['public', 'information_schema']
+      - not database.schema.startswith('pg_')
+    fail_msg: "Invalid service database configuration."
+
+
+- name: Validate migration schema configuration
+  ansible.builtin.assert:
+    that:
+      - database.migration_schema is defined
+      - database.migration_schema is match('^[a-z_][a-z0-9_]{0,62}$')
+      - database.migration_schema != database.schema
+      - database.migration_schema != 'public'
+      - database.migration_schema != 'information_schema'
+      - not database.migration_schema.startswith('pg_')
+    fail_msg: "Invalid migration schema configuration."
+    success_msg: "Migration schema configuration is valid."
+
+- name: Validate service role credentials
+  ansible.builtin.assert:
+    that:
+      - lookup('ansible.builtin.env', database.roles.migrator.password_env) | length > 0
+      - lookup('ansible.builtin.env', database.roles.runtime.password_env) | length > 0
+      - lookup('ansible.builtin.env', database.roles.migrator.password_env) != lookup('ansible.builtin.env', database.roles.runtime.password_env)
+    fail_msg: "Missing or invalid service role credentials."
+  no_log: true
+
+- name: Check PostgreSQL connectivity
+  community.postgresql.postgresql_ping:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+  register: postgres_connection
+  no_log: true
+
+- name: Verify PostgreSQL availability
+  ansible.builtin.assert:
+    that:
+      - postgres_connection.is_available
+      - postgres_connection.server_version.major | int >= 16
+    fail_msg: "PostgreSQL 16 or newer is required."

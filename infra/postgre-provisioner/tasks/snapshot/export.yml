@@ -1,0 +1,89 @@
+---
+- name: Assemble PostgreSQL snapshot
+  ansible.builtin.set_fact:
+    snapshot_document:
+      metadata:
+        format_version: 1
+        snapshot_id: "{{ snapshot_id }}"
+        captured_at: "{{ snapshot_captured_at }}"
+        completed_at: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+        stage: "{{ snapshot_stage }}"
+        scope: "infrastructure_metadata"
+
+      instance: "{{ snapshot_instance }}"
+
+      databases: "{{ snapshot_databases }}"
+
+      roles: "{{ snapshot_roles }}"
+
+      role_memberships: "{{ snapshot_role_memberships }}"
+
+      schemas: "{{ snapshot_schemas }}"
+
+      objects:
+        relations: "{{ snapshot_relations }}"
+        columns: "{{ snapshot_columns }}"
+        constraints: "{{ snapshot_constraints }}"
+        routines: "{{ snapshot_routines }}"
+        triggers: "{{ snapshot_triggers }}"
+        policies: "{{ snapshot_policies }}"
+        extensions: "{{ snapshot_extensions }}"
+
+      privileges:
+        database_access: "{{ snapshot_database_access }}"
+        database_acl: "{{ snapshot_database_acl }}"
+        schema_access: "{{ snapshot_schema_access }}"
+        schema_acl: "{{ snapshot_schema_acl }}"
+        table_access: "{{ snapshot_table_access }}"
+        sequence_access: "{{ snapshot_sequence_access }}"
+        default_privileges: "{{ snapshot_default_privileges }}"
+
+      inspection:
+        collection_status: "completed"
+
+        inspected_databases: "{{ snapshot_connectable_databases }}"
+
+        skipped_databases: >-
+          {{
+            snapshot_databases
+            | rejectattr('allows_connections', 'equalto', true)
+            | map(attribute='database_name')
+            | list
+          }}
+
+        system_schemas_included: true
+        system_objects_included: false
+        application_data_included: false
+
+- name: Create snapshot output directory
+  ansible.builtin.file:
+    path: "{{ snapshot_output_directory }}"
+    state: directory
+    mode: "0700"
+
+- name: Generate PostgreSQL infrastructure explorer
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/../templates/snapshot.html.j2"
+    dest: "{{ snapshot_output_directory }}/{{ snapshot_stage }}.html"
+    mode: "0600"
+    force: false
+  register: snapshot_export
+  no_log: true
+
+- name: Confirm graphical snapshot was generated
+  ansible.builtin.assert:
+    that:
+      - snapshot_export.changed
+    fail_msg: "Snapshot generation failed or file already exists."
+
+- name: Report graphical snapshot location
+  ansible.builtin.debug:
+    msg:
+      - "PostgreSQL snapshot generated successfully."
+      - "Snapshot ID: {{ snapshot_id }}"
+      - "Stage: {{ snapshot_stage }}"
+      - "Databases: {{ snapshot_databases | length }}"
+      - "Roles: {{ snapshot_roles | length }}"
+      - "Schemas: {{ snapshot_schemas | length }}"
+      - "Open snapshot in your browser:"
+      - "file://{{ snapshot_output_directory | realpath | urlencode }}/{{ snapshot_stage }}.html"
