@@ -1,4 +1,3 @@
-
 package com.tirestore.operations;
 
 import com.tirestore.automotiveoperations.database.DatabaseTestSupport;
