@@ -196,6 +196,6 @@ Removes routes, uninstalls the Helm release, and removes the `ingress-apisix` na
 
 ## 9. Future Keycloak & Production Roadmap
 
-- **Edge JWT verification (TIRE-245)**: Dual-realm lightweight JWT validation and explicit public-route exceptions are configured through a PluginConfig. See [EDGE_AUTHENTICATION.md](EDGE_AUTHENTICATION.md) for configuration, tests, and deployment prerequisites. Token exchange remains TIRE-399 work.
+- **Edge JWT verification (TIRE-245)**: Dual-realm lightweight JWT validation and explicit public-route exceptions are configured through a PluginConfig. See [edge_authentication.md](edge_authentication.md) for configuration, tests, and deployment prerequisites. Token exchange remains TIRE-399 work.
 - **Rate Limiting & CORS**: Traffic policies (`limit-req`, `cors`, `proxy-rewrite`) will be introduced once customer and admin frontend contracts are defined.
 - **TLS Termination**: In production, cert-manager will manage Let's Encrypt certificates mounted onto HTTPS listeners on the Gateway.

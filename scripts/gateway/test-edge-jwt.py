@@ -28,7 +28,7 @@ def b64(data):
     return base64.urlsafe_b64encode(data).rstrip(b'=').decode()
 
 keys = {realm: rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        for realm in ('customer', 'employee', 'rogue')}
+        for realm in ('customer', 'employee', 'rogue', 'rotated')}
 def jwk(key):
     nums = key.public_key().public_numbers()
     return {'kty':'RSA', 'use':'sig', 'alg':'RS256', 'kid':'test-key',
@@ -37,11 +37,19 @@ def jwk(key):
 
 class Handler(BaseHTTPRequestHandler):
     unavailable = False
+    rotated = False
+    requests = 0
     def do_GET(self):
+        type(self).requests += 1
         realm = self.path.strip('/')
         if self.unavailable or realm not in keys:
             self.send_response(503); self.end_headers(); return
-        body = json.dumps({'keys':[jwk(keys[realm])]}).encode()
+        published = [jwk(keys[realm])]
+        if self.rotated:
+            new_key = jwk(keys['rotated'])
+            new_key['kid'] = 'rotated-key'
+            published.append(new_key)
+        body = json.dumps({'keys':published}).encode()
         self.send_response(200); self.send_header('Content-Type','application/json')
         self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
     def log_message(self, *args):
@@ -55,12 +63,13 @@ for issuer, realm in zip(issuers, ('customer','employee')):
     policy['issuers'][issuer]['jwks_uri'] = f'http://host.docker.internal:{server.server_port}/{realm}'
 plugin = renderer.render(policy)['spec']['plugins'][0]['config']
 
-def token(realm='customer', changes=None, remove=(), signer=None, alg='RS256'):
+def token(realm='customer', changes=None, remove=(), signer=None, alg='RS256', kid='test-key'):
     claims = {'iss':issuers[realm=='employee'], 'aud':'carzoneauto-api',
-              'exp':int(time.time())+60, 'iat':int(time.time()), 'typ':'Bearer'}
+              'exp':int(time.time())+60, 'iat':int(time.time()), 'typ':'Bearer',
+              'credential_type':'EXTERNAL_USER','azp':realm+'-web','sid':'session-test','jti':'token-test'}
     claims.update(changes or {})
     for field in remove: claims.pop(field, None)
-    data = b64(json.dumps({'alg':alg,'kid':'test-key'}).encode())+'.'+b64(json.dumps(claims).encode())
+    data = b64(json.dumps({'alg':alg,'kid':kid}).encode())+'.'+b64(json.dumps(claims).encode())
     signature = keys[signer or realm].sign(data.encode(), padding.PKCS1v15(), hashes.SHA256())
     return data+'.'+b64(signature)
 
@@ -146,11 +155,41 @@ deployment:
         check('short token initially valid',200,bearer=short)
         time.sleep(2.1)
         check('same token rejected after expiry',401,bearer=short)
-        # New key forces a JWKS lookup; unavailable authority must never allow access.
+        for field in ('credential_type','typ','azp','iat','jti','sid'):
+            check('missing '+field,401,bearer=token(remove=(field,)))
+        for category in ('INTERNAL_USER','INTERNAL_SERVICE'):
+            check(category+' with otherwise valid external claims',401,
+                  bearer=token(changes={'credential_type':category}))
+        check('ID token even with external marker and audience',401,bearer=token(changes={'typ':'ID'}))
+        check('unapproved service client even with external marker',401,bearer=token(changes={'azp':'test-service-jwt'}))
+        check('exchange client even with external marker',401,bearer=token(changes={'azp':'carzoneauto-api'}))
+        check('wrong-realm frontend client',401,bearer=token(changes={'azp':'employee-web'}))
+        check('mixed gateway and internal audiences',401,bearer=token(changes={'aud':['carzoneauto-api','identity-access-internal']}))
+        check('blank session',401,bearer=token(changes={'sid':' '}))
+        check('invalid jti type',401,bearer=token(changes={'jti':42}))
+        check('invalid iat type',401,bearer=token(changes={'iat':'today'}))
+        check('future iat',401,bearer=token(changes={'iat':int(time.time())+40}))
+        check('overlong token lifetime',401,bearer=token(changes={'exp':int(time.time())+600}))
+        check('inverted timestamps',401,bearer=token(changes={'iat':int(time.time())+10,'exp':int(time.time())+5}))
+        check('public services',200,path=store+'/services')
+        check('unknown store subpath protected',401,path=store+'/unknown')
+        check('catalog nested admin protected',401,path='/api/v1/automotive/products/catalog/tires/admin')
+        check('public GET /api/v1/automotive/products/fitment/lookup',200,path='/api/v1/automotive/products/fitment/lookup',method='GET')
+        check('protected DELETE /api/v1/automotive/products/fitment/lookup',401,path='/api/v1/automotive/products/fitment/lookup',method='DELETE')
+        check('public POST /api/v1/automotive/products/fitment/validate',200,path='/api/v1/automotive/products/fitment/validate',method='POST')
+        check('protected DELETE /api/v1/automotive/products/fitment/validate',401,path='/api/v1/automotive/products/fitment/validate',method='DELETE')
+        check('public GET /api/v1/automotive/products/catalog/tires/dimensions',200,path='/api/v1/automotive/products/catalog/tires/dimensions',method='GET')
+        check('protected DELETE /api/v1/automotive/products/catalog/tires/dimensions',401,path='/api/v1/automotive/products/catalog/tires/dimensions',method='DELETE')
+        check('public GET /api/v1/automotive/products/inventory/balances',200,path='/api/v1/automotive/products/inventory/balances',method='GET')
+        check('protected DELETE /api/v1/automotive/products/inventory/balances',401,path='/api/v1/automotive/products/inventory/balances',method='DELETE')
+        Handler.rotated = True
+        check('new signing key discovered during rotation',200,bearer=token(signer='rotated',kid='rotated-key'))
+        check('old signing key remains valid during overlap',200,bearer=token())
+        # Correctly signed unknown-kid token forces a fresh lookup; count verifies it happened.
         Handler.unavailable = True
-        outage = token().split('.')
-        outage[0] = b64(json.dumps({'alg':'RS256','kid':'uncached-key'}).encode())
-        check('JWKS unavailable fails closed',401,bearer='.'.join(outage))
+        before = Handler.requests
+        check('JWKS unavailable fails closed',401,bearer=token(kid='uncached-key'))
+        assert Handler.requests > before, 'Outage test did not attempt JWKS retrieval'
         print(f'{count} APISIX integration checks passed')
 finally:
     if cid:

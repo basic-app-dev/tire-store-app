@@ -3,8 +3,8 @@
 | Attribute | Value |
 |---|---|
 | Status | Proposed |
-| Version | 0.1.0 |
-| Jira Reference | TIRE-396 |
+| Version | 0.2.0 |
+| Jira Reference | TIRE-420 |
 
 ## 1. Introduction
 
@@ -24,8 +24,8 @@ a restricted internal access credential.
 Internal credentials are intended to be short-lived,
 recipient-specific, and independently verifiable.
 
-Keycloak remains the centralized credential authority
-throughout the authentication process.
+Keycloak issues human OAuth credentials. SPIRE separately attests workloads
+and issues the X.509-SVIDs used for internal mTLS authentication.
 
 ## 2. High-Level Architecture
 
@@ -191,7 +191,7 @@ An illustrative internal credential payload is:
   "iss": "https://auth.carzoneauto.com/realms/carzoneauto-internal",
   "sub": "employee-keycloak-subject",
   "aud": "automotive-operations-internal",
-  "azp": "apisix-gateway",
+  "azp": "carzoneauto-api",
   "account_type": "EMPLOYEE",
   "iat": 1796652000,
   "exp": 1796652030
@@ -218,7 +218,8 @@ The gateway replaces the original external access
 credential with the internal credential.
 
 The request is forwarded to the intended microservice
-over an approved secured connection.
+over SPIRE-authenticated mutual TLS, with the expected destination
+SPIFFE identity verified by the gateway.
 
 The internal credential must not be returned to the
 external frontend.
@@ -332,7 +333,7 @@ sequenceDiagram
     F-->>U: Operation result
 ```
 
-## 5. External and Internal Credentials
+## 5. External and Internal Human Credentials
 
 | Property | External Credential | Internal Credential |
 |---|---|---|
@@ -345,7 +346,7 @@ sequenceDiagram
 | Internal service information | Excluded | Intended recipient |
 | Business roles | Excluded | Excluded |
 | Business permissions | Excluded | Excluded |
-| Issuance | OpenID Connect | OAuth Token Exchange or Client Credentials |
+| Issuance | OpenID Connect | OAuth Token Exchange |
 
 Both credential categories may be issued by the same
 Keycloak realm.
@@ -372,42 +373,42 @@ to Keycloak capability validation.
 
 ### 6.2 Autonomous Service Communication
 
-A microservice performs an operation under its own
-service authority.
+Service-authorized operations use SPIRE-issued X.509-SVIDs for mutual TLS.
+Both parties verify the expected SPIFFE peer identity. The receiver maps the
+verified caller identity to endpoint-specific service authorization.
+A Keycloak service JWT is not required by this baseline.
 
-The calling service obtains an internal access token
-through OAuth 2.0 Client Credentials.
-
-No human identity is required unless the requested
-operation explicitly requires human authorization.
+User-authorized internal calls also use SPIRE mTLS, while retaining the
+recipient-specific Keycloak user JWT. Service identity cannot substitute
+for human authority on endpoints requiring a user.
 
 ## 7. Component Responsibilities
 
 | Component | Responsibility |
 |---|---|
 | Frontend | Initiate authentication and API requests |
-| Keycloak | Authenticate users and OAuth clients, issue credentials |
+| Keycloak | Authenticate users and exchange clients; issue human OAuth credentials |
+| SPIRE | Attest workloads; issue and rotate workload SVIDs and distribute trust bundles |
 | APISIX | Validate external credentials, exchange tokens, route requests |
 | Shared Security Framework | Independently authenticate internal requests |
 | Authorization Layer | Evaluate applicable access policies |
 | Microservice | Execute authorized business operations |
 
-## 8. Future Workload Identity Infrastructure
+## 8. SPIRE Workload Identity Infrastructure
 
-SPIFFE/SPIRE is excluded from the initial implementation.
+SPIRE is included in the internal-service design. SPIRE Server and Agents
+attest workloads and supply short-lived X.509-SVIDs through the Workload API.
+Service-only endpoints establish INTERNAL_SERVICE principals through mTLS;
+the human JWT pipeline remains applicable to INTERNAL_USER operations.
 
-It may be introduced in a future phase to support
-cryptographic workload identity, workload attestation,
-automated certificate rotation, and stronger caller
-authentication.
-
-The initial architecture should remain extensible to
-support these capabilities.
+This replaces the earlier deferred-SPIRE / Keycloak Client Credentials baseline.
+Deployment topology, attestors, registration selectors, trust domain, application
+integration, and certificate/connection lifecycle require validation before rollout.
 
 ## 9. Open Architectural Decisions
 
 - Lightweight Access Token claim configuration.
-- External audience configuration.
+- Environment-specific issuer URLs and frontend client provisioning (gateway audience is carzoneauto-api).
 - Internal credential lifetime.
 - Strict internal audience enforcement.
 - Internal credential profile differentiation.
@@ -415,7 +416,7 @@ support these capabilities.
 - APISIX token exchange integration.
 - Internal credential caching.
 - OAuth client authentication mechanisms.
-- Mutual TLS certificate infrastructure.
+- SPIRE topology, trust domain, attestors, workload registration and mTLS integration.
 - Sender-constrained access credentials.
 
 These decisions must be validated before implementation.

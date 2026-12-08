@@ -52,12 +52,34 @@ return function(_, ctx)
         return deny()
     end
 
+    -- Exact external audience: never accept a token also addressed to an internal service.
     local valid_audience = claims.aud == policy.audience
     if type(claims.aud) == 'table' then
-        for _, audience in ipairs(claims.aud) do
-            if audience == policy.audience then valid_audience = true end
+        valid_audience = #claims.aud == 1 and claims.aud[1] == policy.audience
+        for key, _ in pairs(claims.aud) do
+            if key ~= 1 then valid_audience = false end
         end
     end
-    
     if not valid_audience then return deny() end
+
+    -- These claims are trusted only AFTER signature verification.
+    if claims.credential_type ~= 'EXTERNAL_USER' or claims.typ ~= 'Bearer' then
+        return deny()
+    end
+    local approved_client = false
+    for _, client in ipairs(trusted.allowed_clients) do
+        if claims.azp == client then approved_client = true end
+    end
+    if not approved_client then return deny() end
+    for _, name in ipairs({'jti', 'sid'}) do
+        if type(claims[name]) ~= 'string' or not claims[name]:find('%S') then
+            return deny()
+        end
+    end
+    if type(claims.iat) ~= 'number' or claims.iat % 1 ~= 0 or
+       claims.exp % 1 ~= 0 or claims.iat < 0 or
+       claims.iat > now + policy.clock_skew_seconds or claims.exp <= claims.iat or
+       claims.exp - claims.iat > policy.max_token_lifetime_seconds then
+        return deny()
+    end
 end

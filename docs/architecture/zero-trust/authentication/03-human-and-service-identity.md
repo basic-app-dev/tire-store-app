@@ -3,8 +3,8 @@
 | Attribute | Value |
 |---|---|
 | Status | Proposed |
-| Version | 0.1.0 |
-| Jira Reference | TIRE-396 |
+| Version | 0.2.0 |
+| Jira Reference | TIRE-420 |
 
 ## 1. Purpose
 
@@ -16,8 +16,8 @@ identity representations, and claim requirements.
 
 ## 2. Identity Authority
 
-Keycloak serves as the centralized identity and
-credential authority.
+Keycloak is the human identity and OAuth credential authority.
+SPIRE is the workload identity authority for internal service communication.
 
 Keycloak is responsible for:
 
@@ -26,7 +26,7 @@ Keycloak is responsible for:
 - OAuth client authentication.
 - External access credential issuance.
 - Internal user credential issuance.
-- Internal service credential issuance.
+- Authentication of OAuth clients requesting user-token exchange.
 - Credential signing and signing-key management.
 
 Keycloak is not responsible for managing CarZoneAuto
@@ -62,28 +62,28 @@ as an application database identifier.
 
 ## 4. Service Identity
 
-Each participating service should have an independently
-registered confidential OAuth client.
+SPIRE attests nodes and workloads and issues SPIFFE identities according to
+administratively controlled registration policies. A service uses the SPIFFE
+Workload API to obtain its X.509-SVID, private key, and trust bundles.
 
-Illustrative OAuth client identifiers include:
+Illustrative identities (the trust domain and selectors remain to be finalized):
 
-| Component | OAuth Client |
+| Component | SPIFFE ID |
 |---|---|
-| API Gateway | apisix-gateway |
-| Identity & Access | identity-access-service |
-| Automotive Operations | automotive-operations-service |
-| Automotive Product | automotive-product-service |
-| Store Management | store-management-service |
-| Notification | notification-service |
+| API Gateway | spiffe://carzoneauto.local/service/apisix-gateway |
+| Automotive Operations | spiffe://carzoneauto.local/service/automotive-operations |
+| Automotive Product | spiffe://carzoneauto.local/service/automotive-product |
+| Notification | spiffe://carzoneauto.local/service/notification |
 
-OAuth clients must receive only the credential issuance
-and exchange authority required by their responsibilities.
+A service identity is assigned through attestation and registration, not an
+HTTP header or a service's self-declared name. The receiving service must
+validate the peer SVID and authorize the exact SPIFFE ID for the operation.
 
-OAuth client identity represents a registered logical
-service identity.
-
-It does not inherently establish an attested workload
-instance or the current presenting network peer.
+Services and the gateway that exchange human tokens also need independently
+registered Keycloak OAuth clients. That OAuth registration is separate from
+SPIRE workload identity; neither automatically substitutes for the other.
+SPIRE mTLS does not automatically authenticate a client to Keycloak's token
+endpoint without an explicitly supported and configured integration.
 
 ## 5. Credential Categories
 
@@ -96,10 +96,10 @@ categories.
 | INTERNAL_USER | Internal operations requiring human identity |
 | INTERNAL_SERVICE | Operations executed under service authority |
 
-These categories represent logical credential profiles.
-
-The exact claim or combination of claims used to
-distinguish them must be validated against Keycloak.
+These are logical authentication categories, not three JWT formats.
+EXTERNAL_USER and INTERNAL_USER are Keycloak JWT profiles. INTERNAL_SERVICE
+is an authenticated SPIFFE workload principal established through mTLS.
+The exact human JWT discriminators still require Keycloak validation.
 
 ## 6. External User Credential
 
@@ -138,9 +138,10 @@ configuration and integration testing.
 ```json
 {
   "iss": "https://auth.carzoneauto.com/realms/carzoneauto-internal",
-  "aud": "apisix-gateway",
+  "aud": "carzoneauto-api",
   "azp": "employee-web",
   "typ": "Bearer",
+  "credential_type": "EXTERNAL_USER",
   "iat": 1796652000,
   "exp": 1796652300,
   "jti": "external-token-001",
@@ -171,6 +172,32 @@ five minutes.
 
 The existing human session and refresh token policies
 remain independently applicable.
+
+### 6.6 External-human edge contract implemented in TIRE-245
+
+For the session-backed login and refresh flows, require `credential_type=EXTERNAL_USER`,
+payload `typ=Bearer`, exact audience `{carzoneauto-api}`, approved realm-specific `azp`,
+nonblank `sid` and `jti`, integral `iat`/`exp`, positive lifetime at most 300 seconds,
+and valid signature/issuer/time checks including `nbf` when present. `iat` may be
+at most 30 seconds ahead; expired tokens have no grace. `sub` and `account_type`
+remain optional in the lightweight token. Sessionless flows require a separate contract.
+
+Frontend clients are customer-web/customer-mobile in the customer realm and
+employee-web/employee-mobile in the employee realm. Local test clients are explicit
+local-only exceptions. The end-user scope's hardcoded marker is included only in
+access/lightweight tokens, not ID tokens. Frontend clients must not enable service
+accounts or token exchange; the external scope must not be assigned to service or
+exchange clients. These issuance restrictions and the gateway checks work together.
+
+Keep `carzoneauto-api` as both the gateway audience and its intended OAuth client ID.
+Temporary gateway clients using this ID successfully exchanged real lightweight
+tokens in Keycloak 26.8.2 in both realms. The earlier `apisix-gateway` audience was
+illustrative and is superseded for this contract. Persistent exchange provisioning
+remains separate implementation work.
+
+This section supersedes the earlier external `sub`/`account_type` requirements in
+P11-DEC-11 for this ZTA profile; business identity remains resolvable from the exchanged
+internal user token. It does not finalize all internal-user claims or SPIRE integration.
 
 ## 7. Internal User Credential
 
@@ -208,7 +235,7 @@ the trusted issuer and server-controlled configuration.
   "iss": "https://auth.carzoneauto.com/realms/carzoneauto-internal",
   "sub": "employee-keycloak-subject",
   "aud": "automotive-operations-internal",
-  "azp": "apisix-gateway",
+  "azp": "carzoneauto-api",
   "account_type": "EMPLOYEE",
   "iat": 1796652000,
   "exp": 1796652030,
@@ -245,60 +272,59 @@ underlying authentication validity limits.
 
 ## 8. Internal Service Credential
 
-### 8.1 Format
+### 8.1 Baseline: X.509-SVID mutual TLS
 
-The internal service credential is a signed JWT
-obtained through OAuth 2.0 Client Credentials (or depends on whether Peter implements SPIRE instead for service-to-service communication!!!!)
+INTERNAL_SERVICE uses a short-lived X.509-SVID issued by SPIRE. It carries the
+service's SPIFFE ID and proves possession of the corresponding private key
+during mTLS. A Keycloak Client Credentials JWT is not required for an approved
+service-only endpoint under this profile.
 
-It represents an authenticated OAuth service account
-rather than a human user.
+Both peers validate the certificate chain against trusted SPIFFE bundles,
+certificate validity and SVID profile, and the expected peer SPIFFE identity.
+The caller verifies the intended destination service; the receiver checks
+allowed calling identities and endpoint-specific service authorization.
 
-### 8.2 Illustrative Payload
+X.509-SVIDs have no OAuth `aud` claim and are not minted per destination.
+Recipient restriction is enforced through expected-server identity validation
+and receiver-side caller policy, not a fictional audience field on the certificate.
 
-```json
-{
-  "iss": "https://auth.carzoneauto.com/realms/carzoneauto-internal",
-  "sub": "service-account-subject",
-  "aud": "automotive-product-internal",
-  "azp": "automotive-operations-service",
-  "iat": 1796652000,
-  "exp": 1796652030,
-  "jti": "service-token-001"
-}
-```
+### 8.2 Human and service authority
 
-The exact service account subject and credential
-profile must be verified against Keycloak.
+A service principal contains a verified SPIFFE ID and authenticated connection
+context. It must not be classified as CUSTOMER or EMPLOYEE, or interpreted as
+an application user identifier. Service authentication grants no business
+permissions by itself.
 
-A service credential must not contain an account
-classification that incorrectly identifies it as
-a customer or employee.
+Endpoints requiring human authority additionally require a valid recipient-specific
+INTERNAL_USER JWT. An mTLS-authenticated service must not bypass that requirement.
 
-### 8.3 Intended Usage
+### 8.3 Lifecycle and alternative formats
 
-Service credentials are intended for:
+SPIRE supplies workload credentials and trust-bundle updates through the Workload
+API. Integrations must consume rotation updates, replace credentials without
+insecure fallback, and define connection lifetime/revalidation behavior.
+Exact SVID lifetimes and rotation/connection policies remain open decisions.
 
-- Scheduled background processing.
-- Automated inventory reconciliation.
-- Notification delivery.
-- Internal maintenance operations.
-- Approved service-authorized business workflows.
-
-Service credentials must not be used to bypass
-required human authorization.
+JWT-SVIDs may be evaluated for integrations where mTLS is unsuitable. They are
+not the baseline or a fallback on mTLS failure. Adoption requires a separate
+contract for audience, trust-bundle verification, expiry, replay exposure, and
+transport protection. No JWT-SVID support is claimed by this proposal.
 
 ## 9. Credential Comparison
 
 | Property | External User | Internal User | Internal Service |
 |---|---|---|---|
-| Issuer | Keycloak | Keycloak | Keycloak |
-| Format | Lightweight JWT | JWT | JWT |
-| Identity | Human | Human | Service account |
-| Audience | API Gateway | Microservice | Microservice |
-| Issuance | OIDC login | Token Exchange | Client Credentials |
-| Business roles | No | No | No |
-| Business permissions | No | No | No |
-| External exposure | Permitted | Prohibited | Prohibited |
+| Authority | Keycloak | Keycloak | SPIRE |
+| Format | Lightweight JWT | JWT | X.509-SVID over mTLS |
+| Identity | Human session | Human | Workload SPIFFE ID |
+| Recipient control | Gateway audience | Exact microservice audience | Expected peer identities and endpoint policy |
+| Issuance | OIDC login | Token Exchange | Workload attestation / Workload API |
+| Business roles/permissions | Excluded | Excluded | Not encoded as application authorization |
+| External API acceptance | Permitted under external profile | Rejected | Rejected |
+
+Internal user-authorized calls carry both the user JWT and SPIRE mTLS identity.
+The JWT proves human context; mTLS proves the connecting workload. These must
+be checked independently and combined according to the endpoint's policy.
 
 ## 10. Keycloak Claim Configuration
 
@@ -312,7 +338,7 @@ Configuration must ensure that:
 - Required human identity claims appear in internal tokens.
 - Business role claims are excluded.
 - Business permission claims are excluded.
-- Service credentials remain distinguishable from human credentials.
+- Keycloak human token profiles remain distinct from SPIRE workload identities.
 
 Keycloak infrastructure-level roles may remain available
 for administrative and OAuth-related responsibilities.
@@ -320,30 +346,26 @@ for administrative and OAuth-related responsibilities.
 Such roles must not become the source of business
 authorization decisions.
 
-## 11. Future Workload Identity
+## 11. SPIRE Integration Requirements
 
-SPIFFE/SPIRE may be introduced in a future phase to
-establish cryptographically verifiable workload identities.
+Introduce SPIRE Server and node Agents, node/workload attestation, registration
+policies, protected Workload API access, trust-bundle distribution, and credential
+rotation. Choose direct Spring integration or an explicitly trusted proxy integration.
+If a proxy terminates mTLS, the application must have an authenticated, non-spoofable
+way to receive the peer identity, and direct bypass must be prevented.
 
-Potential capabilities include:
-
-- Workload attestation.
-- SPIFFE identity documents.
-- Automated certificate issuance.
-- Automated certificate rotation.
-- Workload-based mutual TLS.
-- Stronger credential-to-workload binding.
-
-The current OAuth client identity model should remain
-compatible with this future extension.
+Keycloak remains responsible for humans and user-token exchange. SPIRE does not
+replace user delegation or the Identity & Access service's business authorization.
 
 ## 12. Open Decisions
 
-- Exact lightweight token claim set.
+- Additional external sessionless flows, if introduced.
 - Internal credential profile discriminator.
 - OAuth client authentication method.
-- Realm-specific service client registration.
+- Realm-specific OAuth client registration for user-token exchange.
 - Internal credential lifetime.
-- Service credential lifetime.
+- SPIFFE trust domain, workload selectors, and registration ownership.
+- SVID lifetime, rotation, trust-bundle rollover, and connection revalidation.
+- Direct application versus trusted proxy integration.
 - Claim mapper configuration.
 - Signing algorithm and key rotation policies.

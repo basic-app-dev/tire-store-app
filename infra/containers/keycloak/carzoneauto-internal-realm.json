@@ -12,42 +12,42 @@
   "rememberMe": false,
   "bruteForceProtected": true,
   "clientProfiles": {
-  "profiles": [
-    {
-      "name": "carzoneauto-lightweight-end-user",
-      "description": "Minimal external access tokens for end-user clients",
-      "executors": [
-        {
-          "executor": "use-lightweight-access-token",
-          "configuration": {}
-        }
-      ]
-    }
-  ]
-},
-  "clientPolicies": {
-  "policies": [
-    {
-      "name": "carzoneauto-lightweight-end-user",
-      "description": "Apply only to clients with the end-user default scope",
-      "enabled": true,
-      "conditions": [
-        {
-          "condition": "client-scopes",
-          "configuration": {
-            "type": "Default",
-            "scopes": [
-              "carzoneauto-end-user"
-            ]
+    "profiles": [
+      {
+        "name": "carzoneauto-lightweight-end-user",
+        "description": "Minimal external access tokens for end-user clients",
+        "executors": [
+          {
+            "executor": "use-lightweight-access-token",
+            "configuration": {}
           }
-        }
-      ],
-      "profiles": [
-        "carzoneauto-lightweight-end-user"
-      ]
-    }
-  ]
-},
+        ]
+      }
+    ]
+  },
+  "clientPolicies": {
+    "policies": [
+      {
+        "name": "carzoneauto-lightweight-end-user",
+        "description": "Apply only to clients with the end-user default scope",
+        "enabled": true,
+        "conditions": [
+          {
+            "condition": "client-scopes",
+            "configuration": {
+              "type": "Default",
+              "scopes": [
+                "carzoneauto-end-user"
+              ]
+            }
+          }
+        ],
+        "profiles": [
+          "carzoneauto-lightweight-end-user"
+        ]
+      }
+    ]
+  },
   "clientScopes": [
     {
       "name": "carzoneauto-end-user",
@@ -87,6 +87,23 @@
             "access.token.claim": "true",
             "claim.name": "account_type",
             "jsonType.label": "String",
+            "access.tokenResponse.claim": "false"
+          }
+        },
+        {
+          "name": "external-human-credential-type",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "credential_type",
+            "claim.value": "EXTERNAL_USER",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "lightweight.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true",
             "access.tokenResponse.claim": "false"
           }
         }

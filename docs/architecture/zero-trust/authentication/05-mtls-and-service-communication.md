@@ -3,28 +3,28 @@
 | Attribute | Value |
 |---|---|
 | Status | Proposed |
-| Version | 0.1.0 |
-| Jira Reference | TIRE-396 |
+| Version | 0.2.0 |
+| Jira Reference | TIRE-420 |
 
 ## 1. Purpose
 
 This document defines the authentication and transport
 security requirements for internal service communication.
 
-The initial architecture leverages OAuth credentials
-and configurable TLS-based security.
-
-SPIFFE/SPIRE is deferred to a future implementation phase.
+Internal communication uses SPIRE-issued X.509-SVIDs for workload
+authentication over mTLS. Calls requiring human authority additionally
+carry recipient-specific Keycloak user JWTs. SPIRE is included in this
+design; deployment and integration remain to be validated.
 
 ## 2. Communication Categories
 
 | Communication | Credential Mechanism |
 |---|---|
 | Frontend to API Gateway | Lightweight Access Token |
-| API Gateway to Microservice | OAuth Token Exchange |
-| User-authorized Service to Service | OAuth Token Exchange |
-| Autonomous Service to Service | OAuth Client Credentials |
-| Scheduled Background Processing | OAuth Client Credentials |
+| API Gateway to Microservice | Keycloak exchanged user JWT + SPIRE mTLS |
+| User-authorized Service to Service | Keycloak exchanged user JWT + SPIRE mTLS |
+| Autonomous Service to Service | SPIRE X.509-SVID mTLS + service authorization |
+| Scheduled Background Processing | SPIRE X.509-SVID mTLS for downstream calls |
 
 Every protected internal communication path must use
 an approved credential mechanism.
@@ -48,48 +48,35 @@ defined in the OAuth Token Exchange proposal.
 
 ## 4. Autonomous Service Communication
 
-A microservice may perform an operation under its
-own service authority.
-
-Examples include:
-
-- Notification delivery.
-- Scheduled maintenance.
-- Automated inventory reconciliation.
-- Approved internal business workflows.
-
-The calling service obtains a credential using OAuth
-2.0 Client Credentials.
+A service executes approved operations under its own authority, such as
+notification delivery, scheduled maintenance, or inventory reconciliation.
+SPIRE assigns its workload identity based on node/workload attestation and
+registration policies. The Workload API supplies an X.509-SVID, its private key,
+and trust bundles; these must be refreshed as updates arrive.
 
 ```mermaid
 sequenceDiagram
     participant A as Calling Service
-    participant K as Keycloak
+    participant SA as SPIRE Agent / Server
     participant B as Receiving Service
-
-    A->>K: Authenticate OAuth client
-    A->>K: Client Credentials request
-
-    K->>K: Validate client
-    K->>K: Enforce credential issuance restrictions
-
-    K-->>A: Recipient-specific service JWT
-
-    A->>B: Authenticated internal request
-
-    B->>B: Validate service credential
-    B->>B: Verify intended audience
-    B->>B: Evaluate service authorization
-
+    A->>SA: Workload API identity request
+    SA->>SA: Attest workload and match registration
+    SA-->>A: X.509-SVID, key, trust bundles
+    Note over B: B obtains its own SVID and bundles
+    A->>B: Establish mutual TLS
+    A->>A: Verify expected server SPIFFE ID
+    B->>B: Verify caller SPIFFE ID and trust
+    A->>B: Service-authorized request
+    B->>B: Enforce endpoint service authorization
     B-->>A: Response
 ```
 
-The service credential must satisfy the receiving
-microservice's credential profile and audience contract.
-
-The exact mechanism for issuing recipient-specific
-Client Credentials tokens must be validated against
-Keycloak configuration.
+SPIRE is not called remotely for every business request. Peers validate
+credentials using their trusted bundles. A valid certificate alone does not
+permit every operation. The receiving service applies explicit caller policies.
+X.509-SVIDs have no OAuth audience; verify destination identity on the caller
+and permitted caller identity on the receiver. Keycloak service JWTs are not
+required for this baseline and must not become an automatic fallback.
 
 ## 5. Human and Service Authority
 
@@ -122,13 +109,16 @@ TLS provides:
 Mutual TLS additionally establishes cryptographic
 authentication of the client peer.
 
-Application-level credential verification remains
-required regardless of transport security configuration.
+Human-authorized calls still require independent user JWT verification.
+Service-only calls authenticate through validated SPIFFE mTLS peer identity
+and do not require a second Keycloak JWT under this profile.
 
 ## 7. Mutual TLS Configuration
 
-The proposed architecture supports three service-level
-mutual TLS modes.
+Listeners may support the following transport modes. Internal SPIRE-authenticated
+paths require a validated client SVID: use REQUIRED, or OPTIONAL only when the
+endpoint framework rejects every request without an authenticated SPIFFE peer.
+DISABLED cannot serve the INTERNAL_SERVICE profile.
 
 | Mode | Behavior |
 |---|---|
@@ -220,27 +210,23 @@ access token to the authenticated peer.
 Where credential binding is required, an explicit
 binding mechanism must be implemented and verified.
 
-## 11. Certificate Infrastructure
+## 11. SPIRE Infrastructure and Lifecycle
 
-The initial certificate issuance and trust management
-mechanism remains an open architectural decision.
+Deploy SPIRE Server and node Agents with appropriate node/workload attestors.
+Registration policies must bind service identities to controlled workload
+selectors; access to Agent sockets and registration administration must be restricted.
+Choose the trust domain and expected peer SPIFFE IDs explicitly.
 
-Potential approaches include:
+Consume SVID and trust-bundle updates through a supported Workload API integration
+or an explicitly trusted proxy/SDS integration. Protect private keys, renew
+credentials before expiry, support overlapping bundle/key rotation, and define
+maximum connection lifetimes and revalidation behavior. Certificate expiry or
+registration removal does not automatically terminate an established TLS connection.
 
-- A dedicated internal certificate authority.
-- Managed certificate infrastructure.
-- Existing organizational PKI.
-- Future SPIFFE/SPIRE integration.
-
-The selected approach must address:
-
-- Certificate issuance.
-- Certificate identity mapping.
-- Private-key protection.
-- Certificate expiration.
-- Certificate rotation.
-- Trust anchor distribution.
-- Certificate revocation or replacement.
+If TLS terminates at a proxy, prevent direct application bypass and authenticate
+peer-context propagation. Never trust client-supplied identity headers.
+Server availability, persistence, recovery, attestor configuration, registration
+ownership, and integration with Spring Boot/APISIX remain implementation decisions.
 
 ## 12. Internal Communication Restrictions
 
@@ -253,7 +239,8 @@ a valid OAuth credential.
 
 The receiving service must enforce:
 
-- Expected credential audience.
+- Expected destination SPIFFE identity and approved caller identity.
+- Expected audience when a user JWT is required.
 - Accepted credential category.
 - Applicable caller restrictions.
 - Required peer authentication.
@@ -264,39 +251,40 @@ The receiving service must enforce:
 | Failure | Expected Behavior |
 |---|---|
 | Invalid service credential | Reject request |
-| Incorrect audience | Reject request |
+| Incorrect human JWT audience | Reject request |
+| Unexpected peer SPIFFE ID or trust domain | Reject connection or request |
 | Expired credential | Reject request |
 | Missing required client certificate | Reject connection or request |
 | Invalid client certificate | Reject connection |
 | Unauthorized peer identity | Reject request |
-| Credential authority unavailable | Fail closed when issuance is required |
+| SPIRE unavailable and no valid workload credentials available | Fail closed; no transport downgrade |
+| Keycloak unavailable | Fail closed when human credential issuance is required |
 
 Required mutual TLS must not be silently downgraded
 to unauthenticated client communication.
 
-## 14. Future SPIFFE/SPIRE Integration
+## 14. Verification Requirements
 
-SPIFFE/SPIRE may subsequently be introduced to support:
+- Unauthorized workloads cannot obtain another service's identity.
+- Both peers reject unknown trust domains, invalid/expired certificates, and
+  unexpected SPIFFE identities, even when the certificate chain is otherwise valid.
+- Service-only calls succeed without a Keycloak JWT only on approved endpoints.
+- User-authorized endpoints reject missing/invalid user JWTs despite valid mTLS.
+- Valid identity does not bypass endpoint or business authorization.
+- SVID renewal and trust-bundle rollover work without insecure fallback.
+- SPIRE/Agent outages, expired credentials, and existing connection lifecycle
+  satisfy an explicit fail-closed and bounded-lifetime policy.
+- Proxy-terminated paths reject spoofed identity headers and direct bypass.
+- External APISIX endpoints never accept SVIDs as external-human credentials.
 
-- Workload attestation.
-- Cryptographically verifiable workload identities.
-- Automated X.509-SVID issuance.
-- Automated workload certificate rotation.
-- Workload-based mutual TLS.
-- Stronger workload-to-credential binding.
-
-SPIFFE/SPIRE would complement the existing Keycloak
-human authentication architecture.
-
-It would not replace Keycloak as the human identity
-authority.
+JWT-SVIDs and cross-domain federation require separate design and tests if adopted.
 
 ## 15. Open Decisions
 
-- Initial certificate authority.
-- Certificate identity naming convention.
-- Certificate rotation strategy.
-- Default mutual TLS mode.
-- Endpoint-specific peer requirements.
-- Sender-constrained credential mechanism.
-- Service communication authorization policies.
+- SPIRE deployment topology, availability, recovery, and version pins.
+- SPIFFE trust domain and per-service identity naming.
+- Node/workload attestors, selectors, and registration administration.
+- Direct application versus trusted proxy integration for Spring Boot and APISIX.
+- SVID lifetime, rotation, bundle rollover, and connection lifetime policies.
+- Endpoint-specific caller authorization and user-plus-workload identity checks.
+- Migration and rollback without accepting weaker authentication as fallback.

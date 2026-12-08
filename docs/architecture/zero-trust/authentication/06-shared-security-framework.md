@@ -3,8 +3,8 @@
 | Attribute | Value |
 |---|---|
 | Status | Proposed |
-| Version | 0.1.0 |
-| Jira Reference | TIRE-396 |
+| Version | 0.2.0 |
+| Jira Reference | TIRE-420 |
 
 ## 1. Purpose
 
@@ -13,8 +13,8 @@ for CarZoneAuto backend microservices.
 
 The framework standardizes internal credential
 verification, authenticated principal construction,
-transport security enforcement, and outbound
-credential acquisition.
+SPIRE workload identity validation, transport security enforcement, and
+outbound human credential acquisition.
 
 The proposed implementation uses Spring Boot and
 Spring Security.
@@ -65,7 +65,8 @@ framework's security enforcement logic.
 |---|---|
 | Credential Verification | Verify JWT signature, issuer, and validity |
 | Audience Enforcement | Enforce recipient-specific audience contracts |
-| Credential Profile | Distinguish external, internal user, and service credentials |
+| Credential Profile | Distinguish human JWT profiles from SPIFFE service identity |
+| Workload Identity | Consume SVID/bundle updates and validate SPIFFE peers |
 | Principal Management | Construct authenticated security contexts |
 | Caller Restrictions | Enforce applicable OAuth client and peer restrictions |
 | Transport Security | Enforce service-level and endpoint-level mTLS |
@@ -80,40 +81,27 @@ remain subject to implementation review.
 
 ## 5. Inbound Authentication Pipeline
 
-```mermaid
-flowchart TD
-    REQUEST["Incoming Request"]
+Endpoint policy determines required authority; a caller cannot choose a weaker
+path by omitting a token. For protected internal requests:
 
-    EXTRACT["Credential Extraction"]
-    VERIFY["Signature and Issuer Verification"]
-    TIME["Credential Lifetime Validation"]
-    PROFILE["Credential Profile Validation"]
-    AUD["Strict Audience Enforcement"]
-    CLAIMS["Required Claim Validation"]
-    CALLER["Caller and Peer Restrictions"]
-    PRINCIPAL["Authenticated Principal"]
-    AUTHZ["Authorization Integration"]
-    BUSINESS["Business Logic"]
+1. Validate mTLS peer trust, SVID profile, validity, and permitted SPIFFE identity.
+2. Establish the authenticated workload principal.
+3. On INTERNAL_USER endpoints, independently validate the Keycloak JWT signature,
+   issuer, lifetime, exact audience, credential profile, and required human claims.
+4. Apply caller restrictions and user/service authorization for the operation.
+5. Execute business logic only after all requirements pass.
 
-    REQUEST --> EXTRACT
-    EXTRACT --> VERIFY
-    VERIFY --> TIME
-    TIME --> PROFILE
-    PROFILE --> AUD
-    AUD --> CLAIMS
-    CLAIMS --> CALLER
-    CALLER --> PRINCIPAL
-    PRINCIPAL --> AUTHZ
-    AUTHZ --> BUSINESS
-```
-
-Any failed security requirement must terminate
-protected request processing.
+INTERNAL_SERVICE endpoints may use the workload principal without a Keycloak
+JWT. Endpoints accepting both authority types need an explicit rule for when
+service authority is sufficient; an invalid supplied user token must not be
+silently ignored in favor of the service principal. Public endpoints are
+explicit exceptions. External JWTs remain invalid for internal user authentication.
 
 ## 6. Credential Verification Module
 
-The Credential Verification Module validates
-cryptographically signed access credentials.
+The Credential Verification Module validates Keycloak human JWTs.
+SPIFFE certificate verification is handled by the Workload Identity and
+Transport Security modules; JWT audience rules do not apply to X.509-SVIDs.
 
 Responsibilities include:
 
@@ -134,8 +122,9 @@ application configuration.
 
 ## 7. Audience Enforcement Module
 
-Every microservice must define its expected
-internal credential audience.
+Every microservice accepting INTERNAL_USER JWTs must define its expected
+internal user credential audience. SPIRE-only endpoints instead require
+explicit peer identity policies.
 
 Illustrative configuration:
 
@@ -171,8 +160,9 @@ credentials at protected internal endpoints.
 Each endpoint must explicitly define its accepted
 internal credential categories.
 
-Credential classification must be based on verified
-claims and trusted configuration.
+Human credential classification uses verified claims and trusted configuration.
+INTERNAL_SERVICE is established from the validated SPIFFE mTLS peer, not a
+Keycloak JWT discriminator. The two authenticated contexts may coexist.
 
 Unverified request headers must not determine
 credential classification.
@@ -197,9 +187,8 @@ Illustrative service principal:
 
 ```java
 public record ServicePrincipal(
-    String issuer,
-    String subject,
-    String clientId
+    String spiffeId,
+    String trustDomain
 ) {}
 ```
 
@@ -219,6 +208,9 @@ Application-specific customer and employee identifiers
 may subsequently be resolved through approved
 identity resolution mechanisms.
 
+The ServicePrincipal is created only after SVID and peer validation; these
+fields must never be populated from arbitrary request headers.
+
 The principal must not treat the authorized party
 claim as proof of the current presenting workload.
 
@@ -237,8 +229,8 @@ security:
         - INTERNAL_USER
         - INTERNAL_SERVICE
 
-      allowed-oauth-clients:
-        - automotive-operations-service
+      allowed-spiffe-ids:
+        - spiffe://carzoneauto.local/service/automotive-operations
 
       require-mtls: true
 ```
@@ -249,8 +241,9 @@ OAuth client restrictions based on verified JWT
 claims and cryptographic peer restrictions must
 remain distinguishable.
 
-Where the endpoint requires authenticated workload
-identity, OAuth client claims alone are insufficient.
+OAuth client claims alone are insufficient for workload authentication.
+SPIRE mTLS is required on these internal paths. The framework checks allowed
+peer SPIFFE IDs independently of human token claims and permissions.
 
 ## 11. Transport Security Module
 
@@ -266,28 +259,27 @@ Responsibilities include:
 - Invalid security configuration detection.
 - Prevention of insecure transport downgrade.
 
-The framework must reject incompatible configurations
-during application startup.
+The framework must reject incompatible configurations during startup, including
+INTERNAL_SERVICE endpoints without SPIFFE peer enforcement. It must consume
+SVID/bundle rotation updates, validate intended server identities on outbound
+connections, and implement the approved connection revalidation policy.
+A proxy integration requires authenticated peer-context delivery and prevention
+of direct bypass; unverified forwarding headers are insufficient.
 
-## 12. Outbound Credential Module
+## 12. Outbound Identity and Human Credential Modules
 
-The Outbound Credential Module standardizes credential
-acquisition for internal service communication.
+Separate transport identity from OAuth user delegation:
 
-It supports two logical operations:
+- A SPIFFE integration consumes workload SVIDs, private keys, and trust bundles
+  from the Workload API or a trusted proxy integration. It handles rotation and
+  mTLS configuration without exposing keys to business code.
+- A human credential provider exchanges a user JWT for the approved downstream
+  audience through Keycloak, using independently configured OAuth client authentication.
 
-- Obtain a recipient-specific service credential.
-- Exchange a user credential for a downstream recipient.
-
-Illustrative interface:
+Illustrative human credential interface:
 
 ```java
-public interface InternalCredentialProvider {
-
-    AccessCredential getServiceCredential(
-        String targetAudience
-    );
-
+public interface InternalUserCredentialProvider {
     AccessCredential exchangeUserCredential(
         String subjectToken,
         String targetAudience
@@ -295,58 +287,33 @@ public interface InternalCredentialProvider {
 }
 ```
 
-The module must enforce approved downstream audience
-configuration.
+A generic getServiceCredential method returning a Keycloak bearer token is not
+part of the SPIRE baseline. Service calls use an authenticated transport client
+configured for the expected destination SPIFFE ID. X.509-SVIDs are not
+recipient-specific OAuth tokens.
 
-It must not automatically forward incoming access
-credentials to unintended recipients.
-
-Potential responsibilities include:
-
-- OAuth client authentication.
-- Keycloak token endpoint invocation.
-- Token exchange.
-- Client Credentials requests.
-- Credential expiration management.
-- Controlled credential caching.
-- Concurrent request coalescing.
-- Bounded retries and timeouts.
-
-The exact implementation depends on validated
-Keycloak capabilities.
+User credential caching, when approved, must isolate issuer, subject-token
+identity, exchange client, audience, scope, and profile. Timeouts/retries are
+bounded. SPIRE issuance and rotation are managed separately from user-token caches.
+Neither authority's outage permits downgrade or forwarding a token to the wrong recipient.
 
 ## 13. Outbound Request Pipeline
 
 ```mermaid
 flowchart TD
-    REQUEST["Outbound Service Request"]
-
-    TARGET["Resolve Approved Target Audience"]
-    TYPE["Determine Required Credential Category"]
-
-    USER["OAuth Token Exchange"]
-    SERVICE["OAuth Client Credentials"]
-
-    VALIDATE["Validate Obtained Credential"]
-    ATTACH["Attach Internal Credential"]
-    SEND["Send Secured Request"]
-
-    REQUEST --> TARGET
-    TARGET --> TYPE
-
-    TYPE -->|"Human authority required"| USER
-    TYPE -->|"Service authority required"| SERVICE
-
-    USER --> VALIDATE
-    SERVICE --> VALIDATE
-
-    VALIDATE --> ATTACH
-    ATTACH --> SEND
+    REQUEST["Outbound request"] --> CONTRACT["Resolve approved destination and authority"]
+    CONTRACT --> MTLS["SPIRE mTLS: validate expected server SPIFFE ID"]
+    MTLS --> TYPE{"Human authority required?"}
+    TYPE -->|Yes| EXCHANGE["Keycloak user-token exchange for destination audience"]
+    EXCHANGE --> VERIFY["Validate returned internal-user credential"]
+    VERIFY --> SEND["Send request over authenticated transport"]
+    TYPE -->|No| SEND
 ```
 
-The required credential category must be determined
-by the approved communication contract rather than
-arbitrary caller-supplied input.
+The receiver always enforces permitted caller SPIFFE identities and endpoint
+service authorization. Human-authorized calls also enforce human authorization.
+A user token and peer certificate are not automatically cryptographically bound;
+any stronger binding requirement needs a separately validated mechanism.
 
 ## 14. Authorization Integration
 
@@ -391,7 +358,12 @@ security:
 
   transport:
     mtls:
-      mode: OPTIONAL
+      mode: REQUIRED
+
+  workload-identity:
+    provider: SPIRE
+    trust-domain: carzoneauto.local
+    # Integration-specific Workload API/proxy settings remain to be defined.
 
   public-endpoints:
     - /actuator/health
@@ -400,6 +372,7 @@ security:
     - path: /api/v1/**
       accepted-credentials:
         - INTERNAL_USER
+      require-mtls: true
 
     - path: /internal/**
       accepted-credentials:
@@ -444,7 +417,14 @@ The framework must provide reusable security tests
 covering:
 
 - Valid internal user credentials.
-- Valid internal service credentials.
+- Valid SPIRE mTLS service principals without a Keycloak service JWT.
+- Unauthorized workload registration/identity acquisition rejection.
+- Incorrect SPIFFE peer identities and untrusted bundles.
+- SVID rotation, trust-bundle rollover, and connection lifetime enforcement.
+- SPIRE/Agent outages with and without usable credentials.
+- Required human JWT rejection despite valid workload identity.
+- No fallback from invalid user JWTs to service-only authority.
+- Proxy identity spoofing and direct-bypass rejection.
 - Invalid signatures.
 - Untrusted issuers.
 - Expired credentials.
@@ -485,6 +465,7 @@ The framework must not:
 - Credential profile implementation.
 - OAuth client authentication strategy.
 - Outbound credential cache implementation.
-- Certificate infrastructure integration.
+- SPIRE Workload API or proxy integration and credential lifecycle.
+- Workload selectors, trust domain, and peer policy configuration.
 - Authorization integration contract.
 - Framework versioning and distribution strategy.

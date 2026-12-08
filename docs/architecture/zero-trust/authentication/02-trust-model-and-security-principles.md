@@ -3,8 +3,8 @@
 | Attribute | Value |
 |---|---|
 | Status | Proposed |
-| Version | 0.1.0 |
-| Jira Reference | TIRE-396 |
+| Version | 0.2.0 |
+| Jira Reference | TIRE-420 |
 
 ## 1. Purpose
 
@@ -33,7 +33,8 @@ and independently enforced security requirements.
 
 | Component | Trusted Responsibility |
 |---|---|
-| Keycloak | Human authentication, OAuth client authentication, and credential issuance |
+| Keycloak | Human authentication, exchange-client authentication, and human OAuth credential issuance |
+| SPIRE | Node/workload attestation, SPIFFE identity issuance, rotation, and trust bundles |
 | APISIX | External credential validation, approved token exchange, and routing |
 | Shared Security Framework | Internal credential validation and security enforcement |
 | Identity & Access | Authoritative system-level authorization |
@@ -109,13 +110,12 @@ IP addresses, DNS names, container names, and network
 locations must not independently establish authenticated
 identity.
 
-### ZTA-AUTH-SP-002: Centralized Credential Authority
+### ZTA-AUTH-SP-002: Explicit Credential Authorities
 
-Keycloak acts as the trusted authority for external
-human credentials and internal OAuth credentials.
-
-Introducing another credential authority requires
-explicit architectural approval.
+Keycloak is trusted for external and internal human OAuth credentials.
+SPIRE is trusted for workload attestation and SPIFFE service credentials.
+Their identities and validation profiles must not be conflated. Introducing
+another authority requires an explicit architectural decision.
 
 ### ZTA-AUTH-SP-003: External Data Minimization
 
@@ -152,14 +152,14 @@ eliminate downstream authentication requirements.
 
 ### ZTA-AUTH-SP-006: Strict Audience Enforcement
 
-Every internal access credential must identify its
-intended recipient.
+Every internal JWT access credential must identify its intended recipient.
 
 A receiving microservice must reject credentials that
 do not satisfy its exact audience contract.
 
-The proposed internal credential profile requires a
-single intended microservice audience.
+The INTERNAL_USER JWT profile requires a single intended microservice
+audience. X.509-SVID service credentials have no audience claim; mTLS must
+verify the expected server SPIFFE ID and receiver-side caller restrictions.
 
 A valid signature or recognized OAuth client must not
 override an audience mismatch.
@@ -306,6 +306,12 @@ Operations requiring stronger caller authentication
 must enforce an appropriate peer authentication or
 sender-constrained credential mechanism.
 
+For the SPIRE internal-service profile, mTLS is required. DISABLED or OPTIONAL
+listener settings cannot authorize service-only calls without an authenticated
+peer. SPIRE outages must not trigger fallback to unauthenticated traffic or
+unapproved Keycloak service tokens. Existing unexpired SVIDs may be used only
+while trust validation and all applicable policies continue to hold.
+
 ## 6. Security Invariants
 
 | ID | Invariant |
@@ -360,9 +366,8 @@ connections before an HTTP response is possible.
 The initial OAuth-based architecture does not inherently
 provide:
 
-- Automated workload attestation.
-- SPIFFE workload identities.
-- Automated workload certificate rotation.
+- Immediate termination of existing connections after workload registration changes.
+- Application authorization merely from a valid SPIFFE identity.
 - Cryptographic binding of every bearer token to its sender.
 - Complete protection against stolen bearer token replay.
 - Immediate revocation of every locally validated JWT.

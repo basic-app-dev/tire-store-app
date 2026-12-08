@@ -3,8 +3,8 @@
 | Attribute | Value |
 |---|---|
 | Status | Proposed |
-| Version | 0.1.0 |
-| Jira Reference | TIRE-396 |
+| Version | 0.2.0 |
+| Jira Reference | TIRE-420 |
 
 ## 1. Purpose
 
@@ -17,6 +17,12 @@ Token Exchange V2, based on OAuth 2.0 Token Exchange
 (RFC 8693).
 
 No custom Internal Credential Issuer is required.
+
+This mechanism covers human-authorized calls. SPIRE provides workload identity
+and mTLS for internal transport; service-only calls use the INTERNAL_SERVICE
+X.509-SVID profile instead of OAuth Client Credentials. Components requesting
+user-token exchange still need approved Keycloak OAuth client authentication.
+SPIRE mTLS alone does not satisfy that token-endpoint authentication contract.
 
 ## 2. Objectives
 

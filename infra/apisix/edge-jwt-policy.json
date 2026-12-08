@@ -2,18 +2,64 @@
   "audience": "carzoneauto-api",
   "issuers": {
     "http://localhost:8083/realms/carzoneauto-external": {
-      "jwks_uri": "http://host.docker.internal:8083/realms/carzoneauto-external/protocol/openid-connect/certs"
+      "jwks_uri": "http://host.docker.internal:8083/realms/carzoneauto-external/protocol/openid-connect/certs",
+      "allowed_clients": [
+        "customer-web",
+        "customer-mobile",
+        "test-customer-jwt"
+      ]
     },
     "http://localhost:8083/realms/carzoneauto-internal": {
-      "jwks_uri": "http://host.docker.internal:8083/realms/carzoneauto-internal/protocol/openid-connect/certs"
+      "jwks_uri": "http://host.docker.internal:8083/realms/carzoneauto-internal/protocol/openid-connect/certs",
+      "allowed_clients": [
+        "employee-web",
+        "employee-mobile",
+        "test-employee-jwt"
+      ]
     }
   },
   "public_routes": [
-    {"method": "GET", "pattern": "^/api/v1/automotive/products/catalog/[^/]+/?$"},
-    {"method": "POST", "pattern": "^/api/v1/automotive/products/catalog/prices:batch/?$"},
-    {"method": "GET", "pattern": "^/api/v1/stores/nearby/?$"},
-    {"method": "GET", "pattern": "^/api/v1/stores/[0-9a-fA-F-]{36}/?$"},
-    {"method": "GET", "pattern": "^/api/v1/stores/[0-9a-fA-F-]{36}/(?:hours|services)/?$"},
-    {"method": "GET", "pattern": "^/api/v1/stores/[0-9a-fA-F-]{36}/appointments/availability/?$"}
-  ]
+    {
+      "method": "GET",
+      "pattern": "^/api/v1/automotive/products/catalog/[^/]+/?$"
+    },
+    {
+      "method": "POST",
+      "pattern": "^/api/v1/automotive/products/catalog/prices:batch/?$"
+    },
+    {
+      "method": "GET",
+      "pattern": "^/api/v1/stores/nearby/?$"
+    },
+    {
+      "method": "GET",
+      "pattern": "^/api/v1/stores/[0-9a-fA-F-]{36}/?$"
+    },
+    {
+      "method": "GET",
+      "pattern": "^/api/v1/stores/[0-9a-fA-F-]{36}/(?:hours|services)/?$"
+    },
+    {
+      "method": "GET",
+      "pattern": "^/api/v1/stores/[0-9a-fA-F-]{36}/appointments/availability/?$"
+    },
+    {
+      "method": "GET",
+      "pattern": "^/api/v1/automotive/products/fitment/lookup/?$"
+    },
+    {
+      "method": "POST",
+      "pattern": "^/api/v1/automotive/products/fitment/validate/?$"
+    },
+    {
+      "method": "GET",
+      "pattern": "^/api/v1/automotive/products/catalog/tires/dimensions/?$"
+    },
+    {
+      "method": "GET",
+      "pattern": "^/api/v1/automotive/products/inventory/balances/?$"
+    }
+  ],
+  "max_token_lifetime_seconds": 300,
+  "clock_skew_seconds": 30
 }
