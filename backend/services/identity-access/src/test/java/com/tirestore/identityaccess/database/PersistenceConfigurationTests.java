@@ -9,12 +9,15 @@ import org.hibernate.boot.registry.StandardServiceRegistry;
 import org.hibernate.boot.registry.StandardServiceRegistryBuilder;
 import org.hibernate.tool.schema.spi.SchemaManagementException;
 
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
 import javax.sql.DataSource;
 
@@ -25,6 +28,19 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PersistenceConfigurationTests
         extends DatabaseTestSupport {
+
+    @BeforeAll
+    void prepareProductionSchemaWithoutFlywayHistory() throws SQLException {
+        // Prepare the mapped tables externally with the actual migration SQL.
+        // Keeping history absent lets the production test verify that startup does not create it.
+        ResourceDatabasePopulator schema = new ResourceDatabasePopulator(
+                new ClassPathResource("db/migration/V1__create_customer_and_employee_tables.sql"),
+                new ClassPathResource("db/migration/V2__create_employee_authorization_tables.sql")
+        );
+        try (Connection migrator = migratorConnection()) {
+            schema.populate(migrator);
+        }
+    }
 
     private ConfigurableApplicationContext startProductionContext() {
 
@@ -216,6 +232,9 @@ class PersistenceConfigurationTests
     void productionStartsWithoutMigrationCredentials()
             throws SQLException {
 
+        String historyTable = MIGRATION_SCHEMA + ".flyway_schema_history";
+        assertTableDoesNotExist(historyTable);
+
         try (
                 ConfigurableApplicationContext context =
                         startProductionContext()
@@ -265,9 +284,7 @@ class PersistenceConfigurationTests
 
         // Production must not initialize Flyway history.
 
-        assertTableDoesNotExist(
-                MIGRATION_SCHEMA + ".flyway_schema_history"
-        );
+        assertTableDoesNotExist(historyTable);
     }
 
     private void assertTableDoesNotExist(
