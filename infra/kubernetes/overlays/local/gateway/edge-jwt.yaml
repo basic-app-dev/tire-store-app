@@ -1,0 +1,22 @@
+{
+  "apiVersion": "apisix.apache.org/v1alpha1",
+  "kind": "PluginConfig",
+  "metadata": {
+    "name": "tire-store-edge-jwt",
+    "namespace": "tire-store"
+  },
+  "spec": {
+    "plugins": [
+      {
+        "name": "serverless-pre-function",
+        "enable": true,
+        "config": {
+          "phase": "rewrite",
+          "functions": [
+            "-- TIRE-245: executed by serverless-pre-function in the rewrite phase.\n-- Cryptography/JWKS handling belongs to APISIX's bundled lua-resty-openidc.\nreturn function(_, ctx)\n    local core = require('apisix.core')\n    local policy = require('cjson.safe').decode(\"{\\\"audience\\\":\\\"carzoneauto-api\\\",\\\"issuers\\\":{\\\"http://localhost:8083/realms/carzoneauto-external\\\":{\\\"jwks_uri\\\":\\\"http://host.docker.internal:8083/realms/carzoneauto-external/protocol/openid-connect/certs\\\"},\\\"http://localhost:8083/realms/carzoneauto-internal\\\":{\\\"jwks_uri\\\":\\\"http://host.docker.internal:8083/realms/carzoneauto-internal/protocol/openid-connect/certs\\\"}},\\\"public_routes\\\":[{\\\"method\\\":\\\"GET\\\",\\\"pattern\\\":\\\"^/api/v1/automotive/products/catalog/[^/]+/?$\\\"},{\\\"method\\\":\\\"POST\\\",\\\"pattern\\\":\\\"^/api/v1/automotive/products/catalog/prices:batch/?$\\\"},{\\\"method\\\":\\\"GET\\\",\\\"pattern\\\":\\\"^/api/v1/stores/nearby/?$\\\"},{\\\"method\\\":\\\"GET\\\",\\\"pattern\\\":\\\"^/api/v1/stores/[0-9a-fA-F-]{36}/?$\\\"},{\\\"method\\\":\\\"GET\\\",\\\"pattern\\\":\\\"^/api/v1/stores/[0-9a-fA-F-]{36}/(?:hours|services)/?$\\\"},{\\\"method\\\":\\\"GET\\\",\\\"pattern\\\":\\\"^/api/v1/stores/[0-9a-fA-F-]{36}/appointments/availability/?$\\\"}]}\")\n    local function deny()\n        ngx.header['WWW-Authenticate'] = 'Bearer error=\"invalid_token\"'\n        return core.response.exit(401, {message = 'Unauthorized'})\n    end\n    local method, path = ngx.req.get_method(), ngx.var.uri\n    for _, route in ipairs(policy.public_routes) do\n        if method == route.method and ngx.re.find(path, route.pattern, 'jo') then\n            return\n        end\n    end\n    local header = core.request.header(ctx, 'Authorization')\n    if type(header) ~= 'string' or #header > 16384 then return deny() end\n    local scheme, token = header:match('^(%S+)%s+(%S+)$')\n    if not scheme or scheme:lower() ~= 'bearer' then return deny() end\n    local jwt = require('resty.jwt'):load_jwt(token)\n    if not jwt.valid or type(jwt.payload) ~= 'table' or\n       type(jwt.header) ~= 'table' or jwt.header.alg ~= 'RS256' then\n        return deny()\n    end\n    -- Unverified issuer is ONLY an allowlist lookup, never a network URL.\n    local issuer = jwt.payload.iss\n    local trusted = type(issuer) == 'string' and policy.issuers[issuer]\n    if not trusted then return deny() end\n    local ok, claims, err = pcall(require('resty.openidc').jwt_verify, token, {\n        discovery = {issuer = issuer, jwks_uri = trusted.jwks_uri},\n        ssl_verify = true,\n        token_signing_alg_values_expected = {'RS256'},\n        accept_none_alg = false,\n        accept_unsupported_alg = false,\n        iat_slack = 0,\n        timeout = 3000,\n        cache_segment = 'tire245:' .. issuer,\n        jwt_verification_cache_ignore = true,\n        jwk_expires_in = 300\n    })\n    if not ok or err or type(claims) ~= 'table' then return deny() end\n    local now = ngx.time()\n    if claims.iss ~= issuer or type(claims.exp) ~= 'number' or claims.exp <= now or\n       (claims.nbf ~= nil and (type(claims.nbf) ~= 'number' or claims.nbf > now)) then\n        return deny()\n    end\n    local valid_audience = claims.aud == policy.audience\n    if type(claims.aud) == 'table' then\n        for _, audience in ipairs(claims.aud) do\n            if audience == policy.audience then valid_audience = true end\n        end\n    end\n    if not valid_audience then return deny() end\nend\n"
+          ]
+        }
+      }
+    ]
+  }
+}

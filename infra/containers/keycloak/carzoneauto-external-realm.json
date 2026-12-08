@@ -11,7 +11,44 @@
     "editUsernameAllowed": false,
     "rememberMe": false,
     "bruteForceProtected": true,
-    "clientScopes": [
+    "clientProfiles": {
+  "profiles": [
+    {
+      "name": "carzoneauto-lightweight-end-user",
+      "description": "Minimal external access tokens for end-user clients",
+      "executors": [
+        {
+          "executor": "use-lightweight-access-token",
+          "configuration": {}
+        }
+      ]
+    }
+  ]
+},
+  "clientPolicies": {
+  "policies": [
+    {
+      "name": "carzoneauto-lightweight-end-user",
+      "description": "Apply only to clients with the end-user default scope",
+      "enabled": true,
+      "conditions": [
+        {
+          "condition": "client-scopes",
+          "configuration": {
+            "type": "Default",
+            "scopes": [
+              "carzoneauto-end-user"
+            ]
+          }
+        }
+      ],
+      "profiles": [
+        "carzoneauto-lightweight-end-user"
+      ]
+    }
+  ]
+},
+  "clientScopes": [
       {
         "name": "carzoneauto-end-user",
         "description": "End-user JWT claims and API audience",
@@ -29,7 +66,7 @@
             "consentRequired": false,
             "config": {
               "id.token.claim": "false",
-              "lightweight.claim": "false",
+              "lightweight.claim": "true",
               "access.token.claim": "true",
               "introspection.token.claim": "true",
               "included.custom.audience": "carzoneauto-api"

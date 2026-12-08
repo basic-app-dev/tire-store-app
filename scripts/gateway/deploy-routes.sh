@@ -17,6 +17,8 @@ if [ "${CURRENT_CONTEXT}" != "${EXPECTED_CONTEXT}" ]; then
   exit 1
 fi
 
+python3 "${ROOT_DIR}/scripts/gateway/render-edge-jwt.py" --check
+
 echo "==> Validating Gateway API manifests via Kustomize..."
 kubectl kustomize "${OVERLAY_GATEWAY}" > /dev/null
 

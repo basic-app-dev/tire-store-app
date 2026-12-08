@@ -156,13 +156,12 @@ else
   ERRORS=$((ERRORS + 1))
 fi
 
-echo -n "Test 5: Reserved Business Prefix Reaches Spring Boot Backend (/api/v1/automotive/operations/test) ... "
-OPS_RESP=$(curl -s --connect-timeout 5 "${GATEWAY_URL}/api/v1/automotive/operations/test" || echo "")
+echo -n "Test 5: Protected Business Prefix Rejects Missing JWT ... "
 OPS_CODE=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 5 "${GATEWAY_URL}/api/v1/automotive/operations/test" || echo "000")
-if [ "${OPS_CODE}" -eq 404 ] && echo "${OPS_RESP}" | grep -q '"path":"/api/v1/automotive/operations/test"'; then
-  echo "PASSED (HTTP 404 from Spring Boot Skeleton: Traffic successfully routed to microservice)"
+if [ "${OPS_CODE}" -eq 401 ]; then
+  echo "PASSED (HTTP 401 - Missing bearer token)"
 else
-  echo "FAILED (Got HTTP ${OPS_CODE}, Response: ${OPS_RESP})"
+  echo "FAILED (Got HTTP ${OPS_CODE})"
   ERRORS=$((ERRORS + 1))
 fi
 
