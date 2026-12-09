@@ -15,17 +15,27 @@ CHART_VERSION="3.1.0"
 VALUES_FILE="${ROOT_DIR}/infra/apisix/helm/values-local.yaml"
 
 PLUGINS_DIR="${ROOT_DIR}/infra/apisix/plugins"
-PLUGIN_CONFIGMAP="apisix-custom-plugins"
-EDGE_AUTH_PLUGIN="${PLUGINS_DIR}/edge-authentication.lua"
+PLUGIN_CONFIGMAP_PREFIX="apisix"
+PLUGIN_MOUNT_DIR="/opts/custom_plugins/apisix/plugins"
+
+CUSTOM_PLUGINS=(
+  "edge-authentication"
+  "edge-header-sanitization"
+)
 
 # Ensure Docker group if necessary
 if ! docker info >/dev/null 2>&1; then
-  if [[ "$(uname -s)" == "Linux" ]] && command -v newgrp >/dev/null 2>&1; then
+  if [[ "$(uname -s)" == "Linux" ]] &&
+     command -v newgrp >/dev/null 2>&1 &&
+     [[ "${DOCKER_GROUP_RETRY:-0}" != "1" ]]; then
+
+    export DOCKER_GROUP_RETRY=1
+
     exec newgrp docker <<EOF
-bash "${SCRIPT_DIR}/$(basename "$0")" "$@"
+bash "${SCRIPT_DIR}/$(basename "$0")"
 EOF
   else
-    echo "Error: Docker is unavailable. Ensure Docker is running." >&2
+    echo "Error: Docker is unavailable. Ensure Docker is running and accessible." >&2
     exit 1
   fi
 fi
@@ -40,10 +50,16 @@ if [[ ! -s "${VALUES_FILE}" ]]; then
   exit 1
 fi
 
-if [[ ! -s "${EDGE_AUTH_PLUGIN}" ]]; then
-  echo "Error: Custom plugin is missing or empty: ${EDGE_AUTH_PLUGIN}" >&2
-  exit 1
-fi
+for plugin in "${CUSTOM_PLUGINS[@]}"; do
+  plugin_file="${PLUGINS_DIR}/${plugin}.lua"
+
+  if [[ ! -s "${plugin_file}" ]]; then
+    echo "Error: Custom plugin is missing or empty: ${plugin_file}" >&2
+    exit 1
+  fi
+
+  echo "--> Plugin source verified: ${plugin}.lua"
+done
 
 # 2. Verify Kubernetes context
 echo "==> Verifying Kubernetes context..."
@@ -103,20 +119,29 @@ if ! kubectl get namespace "${NAMESPACE}" \
     --context "${EXPECTED_CONTEXT}"
 fi
 
-# 5. Provision APISIX custom plugin ConfigMap
+# 5. Provision APISIX custom plugin ConfigMaps
 echo "==> Provisioning APISIX custom plugins..."
 
-kubectl create configmap "${PLUGIN_CONFIGMAP}" \
-  --namespace "${NAMESPACE}" \
-  --context "${EXPECTED_CONTEXT}" \
-  --from-file=edge-authentication.lua="${EDGE_AUTH_PLUGIN}" \
-  --dry-run=client \
-  -o yaml |
-kubectl apply \
-  --context "${EXPECTED_CONTEXT}" \
-  -f -
+for plugin in "${CUSTOM_PLUGINS[@]}"; do
+  configmap_name="${PLUGIN_CONFIGMAP_PREFIX}-${plugin}"
+  plugin_file="${PLUGINS_DIR}/${plugin}.lua"
 
-echo "--> Custom plugin ConfigMap provisioned successfully."
+  echo "--> Provisioning ConfigMap: ${configmap_name}"
+
+  kubectl create configmap "${configmap_name}" \
+    --namespace "${NAMESPACE}" \
+    --context "${EXPECTED_CONTEXT}" \
+    --from-file="${plugin}.lua=${plugin_file}" \
+    --dry-run=client \
+    -o yaml |
+  kubectl apply \
+    --context "${EXPECTED_CONTEXT}" \
+    -f -
+
+  echo "--> ConfigMap provisioned: ${configmap_name}"
+done
+
+echo "--> All custom plugin ConfigMaps provisioned successfully."
 
 # 6. Add and update APISIX Helm repository
 echo "==> Updating Helm repository..."
@@ -169,21 +194,29 @@ kubectl rollout status deployment/apisix \
   --context "${EXPECTED_CONTEXT}" \
   --timeout=180s
 
-# 11. Verify custom plugin file and registration configuration
+# 11. Verify custom plugin files and registration configuration
 echo "==> Verifying custom plugin configuration..."
 
-kubectl exec deployment/apisix \
-  --namespace "${NAMESPACE}" \
-  --context "${EXPECTED_CONTEXT}" \
-  -- test -s /opts/custom_plugins/apisix/plugins/edge-authentication.lua
+for plugin in "${CUSTOM_PLUGINS[@]}"; do
+  echo "--> Verifying plugin: ${plugin}"
 
-kubectl exec deployment/apisix \
-  --namespace "${NAMESPACE}" \
-  --context "${EXPECTED_CONTEXT}" \
-  -- grep -Eq '^[[:space:]]*-[[:space:]]+edge-authentication[[:space:]]*$' \
-  /usr/local/apisix/conf/config.yaml
+  # Verify that the mounted Lua file exists and is nonempty.
+  kubectl exec deployment/apisix \
+    --namespace "${NAMESPACE}" \
+    --context "${EXPECTED_CONTEXT}" \
+    -- test -s "${PLUGIN_MOUNT_DIR}/${plugin}.lua"
 
-echo "--> Custom plugin file and registration configuration verified."
+  # Verify that the plugin is registered in APISIX configuration.
+  kubectl exec deployment/apisix \
+    --namespace "${NAMESPACE}" \
+    --context "${EXPECTED_CONTEXT}" \
+    -- grep -Eq "^[[:space:]]*-[[:space:]]+${plugin}[[:space:]]*$" \
+    /usr/local/apisix/conf/config.yaml
+
+  echo "--> Plugin file and registration verified: ${plugin}"
+done
+
+echo "--> All custom plugin files and registration configurations verified."
 
 # 12. Wait for APISIX Ingress Controller readiness
 echo "==> Awaiting readiness of APISIX ingress controller..."
@@ -199,8 +232,13 @@ echo "==> Apache APISIX and Ingress Controller successfully installed and ready!
 echo "--> Helm chart version: ${CHART_VERSION}"
 echo "--> Kubernetes context: ${EXPECTED_CONTEXT}"
 echo "--> Namespace: ${NAMESPACE}"
-echo "--> Custom plugin: edge-authentication"
-echo "--> Plugin ConfigMap: ${PLUGIN_CONFIGMAP}"
+echo "--> Custom plugins (${#CUSTOM_PLUGINS[@]}):"
+
+for plugin in "${CUSTOM_PLUGINS[@]}"; do
+  echo "    - Plugin: ${plugin}"
+  echo "      ConfigMap: ${PLUGIN_CONFIGMAP_PREFIX}-${plugin}"
+done
+
 echo ""
 
 kubectl get pods,svc \

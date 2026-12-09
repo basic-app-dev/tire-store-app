@@ -18,23 +18,6 @@ apisix:
     role_traditional:
       config_provider: etcd
 
-  admin:
-    enabled: true
-    enable_admin_ui: false
-    type: ClusterIP
-    ip: 0.0.0.0
-    port: 9180
-    servicePort: 9180
-    cors: false
-    allow:
-      ipList:
-        - 127.0.0.1/24
-      ingressControllerExtraIpList:
-        - 0.0.0.0/0
-        - "::/0"
-    ingress:
-      enabled: false
-
   # Default HTTP plugins extracted from APISIX 3.21.0.
   # An explicit list is required by Helm chart 3.1.0
   # to append custom plugins during configuration rendering.
@@ -149,6 +132,11 @@ apisix:
     - ext-plugin-post-resp
     - ai-request-rewrite
 
+  # Native APISIX custom plugins.
+  # Each plugin uses a dedicated ConfigMap to prevent duplicate
+  # Kubernetes volume names during Helm template rendering.
+  # Helm automatically appends these plugin names to the
+  # generated APISIX plugin list.
   customPlugins:
     enabled: true
     luaPath: "/opts/custom_plugins/?.lua"
@@ -156,10 +144,36 @@ apisix:
       - name: edge-authentication
         attrs: {}
         configMap:
-          name: apisix-custom-plugins
+          name: apisix-edge-authentication
           mounts:
             - key: edge-authentication.lua
               path: /opts/custom_plugins/apisix/plugins/edge-authentication.lua
+
+      - name: edge-header-sanitization
+        attrs: {}
+        configMap:
+          name: apisix-edge-header-sanitization
+          mounts:
+            - key: edge-header-sanitization.lua
+              path: /opts/custom_plugins/apisix/plugins/edge-header-sanitization.lua
+
+  # APISIX Admin API configuration.
+  admin:
+    enabled: true
+    enable_admin_ui: false
+    type: ClusterIP
+    ip: 0.0.0.0
+    port: 9180
+    servicePort: 9180
+    cors: false
+    allow:
+      ipList:
+        - 127.0.0.1/24
+      ingressControllerExtraIpList:
+        - 0.0.0.0/0
+        - "::/0"
+    ingress:
+      enabled: false
 
 # Gateway service
 service:
@@ -190,15 +204,40 @@ etcd:
 # APISIX Ingress Controller subchart configuration
 ingress-controller:
   enabled: true
+
   crds:
     gatewayAPI:
       # Gateway API CRDs v1.2.1 are managed cluster-wide
       # via scripts/gateway/install.sh.
       enabled: false
+
   config:
     controllerName: apisix.apache.org/apisix-ingress-controller
     disableGatewayAPI: false
     listenerPortMatchMode: "off"
+
+  # Gateway-wide security policies.
+  # The parent APISIX Helm chart manages the GatewayProxy
+  # resource and its Admin API connection configuration.
+  # The Ingress Controller reconciles these plugins into
+  # APISIX global rules.
+  gatewayProxy:
+    plugins:
+      - name: edge-header-sanitization
+        enabled: true
+        config:
+          additional_reserved_headers: []
+          max_correlation_id_length: 128
+
+      - name: uri-blocker
+        enabled: true
+        config:
+          rejected_code: 404
+          case_insensitive: true
+          block_rules:
+            - '^/internal(?:/|\?|$)'
+            - '^/api/v1/identity/validate-access(?:/|\?|$)'
+
   resources:
     requests:
       cpu: 50m
