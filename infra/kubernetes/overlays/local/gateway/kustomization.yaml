@@ -4,5 +4,5 @@ kind: Kustomization
 resources:
   - gatewayclass.yaml
   - gateway.yaml
-  - edge-jwt.yaml
+  - edge-authentication.yaml
   - httproutes.yaml

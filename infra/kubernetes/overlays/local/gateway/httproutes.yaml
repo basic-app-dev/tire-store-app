@@ -21,10 +21,11 @@ spec:
           extensionRef:
             group: apisix.apache.org
             kind: PluginConfig
-            name: tire-store-edge-jwt
+            name: tire-store-edge-authentication
       backendRefs:
         - name: automotive-operations
           port: 8091
+
     - matches:
         - path:
             type: PathPrefix
@@ -34,10 +35,11 @@ spec:
           extensionRef:
             group: apisix.apache.org
             kind: PluginConfig
-            name: tire-store-edge-jwt
+            name: tire-store-edge-authentication
       backendRefs:
         - name: automotive-product
           port: 8092
+
     - matches:
         - path:
             type: PathPrefix
@@ -47,10 +49,11 @@ spec:
           extensionRef:
             group: apisix.apache.org
             kind: PluginConfig
-            name: tire-store-edge-jwt
+            name: tire-store-edge-authentication
       backendRefs:
         - name: vehicle-sales
           port: 8093
+
     - matches:
         - path:
             type: PathPrefix
@@ -60,10 +63,11 @@ spec:
           extensionRef:
             group: apisix.apache.org
             kind: PluginConfig
-            name: tire-store-edge-jwt
+            name: tire-store-edge-authentication
       backendRefs:
         - name: vehicle-product
           port: 8094
+
     - matches:
         - path:
             type: PathPrefix
@@ -73,10 +77,11 @@ spec:
           extensionRef:
             group: apisix.apache.org
             kind: PluginConfig
-            name: tire-store-edge-jwt
+            name: tire-store-edge-authentication
       backendRefs:
         - name: notification
           port: 8095
+
     - matches:
         - path:
             type: PathPrefix
@@ -86,10 +91,11 @@ spec:
           extensionRef:
             group: apisix.apache.org
             kind: PluginConfig
-            name: tire-store-edge-jwt
+            name: tire-store-edge-authentication
       backendRefs:
         - name: identity-access
           port: 8096
+
     - matches:
         - path:
             type: PathPrefix
@@ -99,10 +105,11 @@ spec:
           extensionRef:
             group: apisix.apache.org
             kind: PluginConfig
-            name: tire-store-edge-jwt
+            name: tire-store-edge-authentication
       backendRefs:
         - name: store-management
           port: 8098
+
     - matches:
         - path:
             type: PathPrefix
@@ -112,10 +119,11 @@ spec:
           extensionRef:
             group: apisix.apache.org
             kind: PluginConfig
-            name: tire-store-edge-jwt
+            name: tire-store-edge-authentication
       backendRefs:
         - name: store-management
           port: 8098
+
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -138,6 +146,7 @@ spec:
       backendRefs:
         - name: customer-web
           port: 3000
+
     - matches:
         - headers:
             - name: Host

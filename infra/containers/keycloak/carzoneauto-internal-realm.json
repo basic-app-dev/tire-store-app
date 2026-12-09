@@ -106,6 +106,17 @@
             "introspection.token.claim": "true",
             "access.tokenResponse.claim": "false"
           }
+        },
+        {
+          "name": "subject",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "consentRequired": false,
+          "config": {
+            "access.token.claim": "true",
+            "lightweight.claim": "true",
+            "introspection.token.claim": "true"
+          }
         }
       ]
     }

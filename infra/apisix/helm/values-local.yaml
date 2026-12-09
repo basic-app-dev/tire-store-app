@@ -1,0 +1,208 @@
+
+image:
+  repository: apache/apisix
+  tag: 3.21.0-debian
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+apisix:
+  deployment:
+    mode: traditional
+    role: traditional
+    role_traditional:
+      config_provider: etcd
+
+  admin:
+    enabled: true
+    enable_admin_ui: false
+    type: ClusterIP
+    ip: 0.0.0.0
+    port: 9180
+    servicePort: 9180
+    cors: false
+    allow:
+      ipList:
+        - 127.0.0.1/24
+      ingressControllerExtraIpList:
+        - 0.0.0.0/0
+        - "::/0"
+    ingress:
+      enabled: false
+
+  # Default HTTP plugins extracted from APISIX 3.21.0.
+  # An explicit list is required by Helm chart 3.1.0
+  # to append custom plugins during configuration rendering.
+  plugins:
+    - real-ip
+    - ai
+    - client-control
+    - proxy-buffering
+    - proxy-control
+    - request-id
+    - zipkin
+    - ext-plugin-pre-req
+    - fault-injection
+    - mocking
+    - serverless-pre-function
+    - cors
+    - ip-restriction
+    - ua-restriction
+    - referer-restriction
+    - csrf
+    - uri-blocker
+    - request-decompress
+    - request-validation
+    - chaitin-waf
+    - multi-auth
+    - openid-connect
+    - saml-auth
+    - cas-auth
+    - authz-casbin
+    - authz-casdoor
+    - wolf-rbac
+    - ldap-auth-advanced
+    - ldap-auth
+    - hmac-auth
+    - basic-auth
+    - jwt-auth
+    - jwe-decrypt
+    - key-auth
+    - dingtalk-auth
+    - feishu-auth
+    - acl
+    - consumer-restriction
+    - attach-consumer-label
+    - forward-auth
+    - opa
+    - authz-keycloak
+    - data-mask
+    - proxy-cache
+    - body-transformer
+    - ai-prompt-template
+    - ai-prompt-decorator
+    - ai-prompt-guard
+    - ai-rag
+    - ai-rate-limiting
+    - ai-proxy-multi
+    - ai-proxy
+    - ai-cache
+    - ai-aws-content-moderation
+    - ai-aliyun-content-moderation
+    - ai-lakera-guard
+    - proxy-mirror
+    - graphql-proxy-cache
+    - proxy-rewrite
+    - workflow
+    - api-breaker
+    - graphql-limit-count
+    - limit-conn
+    - limit-count
+    - limit-req
+    - gzip
+    - traffic-label
+    - traffic-split
+    - redirect
+    - response-rewrite
+    - openapi-to-mcp
+    - oas-validator
+    - degraphql
+    - kafka-proxy
+    - websocket-proxy
+    - grpc-transcode
+    - grpc-web
+    - http-dubbo
+    - public-api
+    - prometheus
+    - datadog
+    - lago
+    - loki-logger
+    - elasticsearch-logger
+    - echo
+    - loggly
+    - http-logger
+    - splunk-hec-logging
+    - skywalking-logger
+    - google-cloud-logging
+    - sls-logger
+    - tcp-logger
+    - kafka-logger
+    - rocketmq-logger
+    - syslog
+    - udp-logger
+    - file-logger
+    - clickhouse-logger
+    - tencent-cloud-cls
+    - inspect
+    - example-plugin
+    - aws-lambda
+    - azure-functions
+    - openwhisk
+    - openfunction
+    - serverless-post-function
+    - ext-plugin-post-req
+    - ext-plugin-post-resp
+    - ai-request-rewrite
+
+  customPlugins:
+    enabled: true
+    luaPath: "/opts/custom_plugins/?.lua"
+    plugins:
+      - name: edge-authentication
+        attrs: {}
+        configMap:
+          name: apisix-custom-plugins
+          mounts:
+            - key: edge-authentication.lua
+              path: /opts/custom_plugins/apisix/plugins/edge-authentication.lua
+
+# Gateway service
+service:
+  type: ClusterIP
+  http:
+    enabled: true
+    servicePort: 80
+    containerPort: 9080
+  tls:
+    enabled: false
+
+# Minimal single-replica ephemeral etcd for local development.
+# Traditional etcd mode provides the CRUD Admin API required
+# by APISIX Ingress Controller v2.2.0 and ADC 0.27.1.
+etcd:
+  enabled: true
+  replicaCount: 1
+  persistence:
+    enabled: false
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+# APISIX Ingress Controller subchart configuration
+ingress-controller:
+  enabled: true
+  crds:
+    gatewayAPI:
+      # Gateway API CRDs v1.2.1 are managed cluster-wide
+      # via scripts/gateway/install.sh.
+      enabled: false
+  config:
+    controllerName: apisix.apache.org/apisix-ingress-controller
+    disableGatewayAPI: false
+    listenerPortMatchMode: "off"
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
