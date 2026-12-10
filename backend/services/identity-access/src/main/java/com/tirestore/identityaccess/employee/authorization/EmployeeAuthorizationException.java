@@ -7,7 +7,8 @@ public final class EmployeeAuthorizationException extends RuntimeException {
         FORBIDDEN,
         EMPLOYEE_NOT_FOUND,
         ASSIGNMENT_NOT_FOUND,
-        INVALID_TARGET_STATUS
+        INVALID_TARGET_STATUS,
+        CANNOT_DEACTIVATE_LAST_SUPER_ADMIN
     }
 
     private final Code code;
