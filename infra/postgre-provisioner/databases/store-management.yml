@@ -1,0 +1,18 @@
+---
+database:
+  name: store_management_db
+  schema: store_management
+  migration_schema: flyway_metadata
+
+  roles:
+    migrator:
+      name: store_management_migrator
+      password_env: STORE_MANAGEMENT_MIGRATOR_PASSWORD
+
+    runtime:
+      name: store_management_app
+      password_env: STORE_MANAGEMENT_APP_PASSWORD
+
+  extensions:
+    - postgis
+    - btree_gist
