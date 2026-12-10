@@ -1,0 +1,16 @@
+---
+database:
+  name: notification_db
+  schema: notification
+  migration_schema: flyway_metadata
+
+  roles:
+    migrator:
+      name: notification_migrator
+      password_env: NOTIFICATION_MIGRATOR_PASSWORD
+
+    runtime:
+      name: notification_app
+      password_env: NOTIFICATION_APP_PASSWORD
+
+  extensions: []
