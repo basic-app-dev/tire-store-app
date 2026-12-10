@@ -1,28 +1,8 @@
 
 ---
 - name: Configure database connection privileges
-  community.postgresql.postgresql_query:
-    login_host: "{{ postgres_host }}"
-    login_port: "{{ postgres_port | int }}"
-    login_user: "{{ postgres_admin_user }}"
-    login_password: "{{ postgres_admin_password }}"
-    login_db: "{{ postgres_admin_database }}"
-    query:
-      - |
-        REVOKE ALL PRIVILEGES
-        ON DATABASE "{{ database.name }}"
-        FROM PUBLIC;
-
-      - |
-        GRANT CONNECT
-        ON DATABASE "{{ database.name }}"
-        TO "{{ database.roles.migrator.name }}";
-
-      - |
-        GRANT CONNECT
-        ON DATABASE "{{ database.name }}"
-        TO "{{ database.roles.runtime.name }}";
-  no_log: true
+  ansible.builtin.import_tasks: database-privileges.yml
+  when: database.extensions | default([]) | length == 0
 
 - name: Configure schema privileges
   community.postgresql.postgresql_query:
@@ -82,6 +62,81 @@
         FROM "{{ database.roles.runtime.name }}";
   no_log: true
 
+- name: Reconcile extension and application relation privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query:
+      - SET LOCAL search_path TO pg_catalog, pg_temp;
+      - |
+        DO $permissions$
+        DECLARE
+          relation record;
+          granted_columns text;
+          app_schema constant text := '{{ database.schema }}';
+          migrator_role constant text := '{{ database.roles.migrator.name }}';
+          runtime_role constant text := '{{ database.roles.runtime.name }}';
+        BEGIN
+          FOR relation IN
+            SELECT c.oid, c.relname, c.relkind, pg_get_userbyid(c.relowner) AS owner, e.extname
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            LEFT JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = c.oid
+              AND d.objsubid = 0 AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'
+            LEFT JOIN pg_extension e ON e.oid = d.refobjid
+            WHERE n.nspname = app_schema AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+          LOOP
+            IF relation.owner = runtime_role THEN
+              RAISE EXCEPTION 'Runtime role owns relation %.%', app_schema, relation.relname;
+            END IF;
+
+            IF relation.relkind = 'S' THEN
+              EXECUTE format('REVOKE ALL ON SEQUENCE %I.%I FROM PUBLIC, %I',
+                             app_schema, relation.relname, runtime_role);
+              IF relation.extname IS NULL AND relation.owner = migrator_role THEN
+                EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %I.%I TO %I',
+                               app_schema, relation.relname, runtime_role);
+              END IF;
+              CONTINUE;
+            END IF;
+
+            EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC, %I',
+                           app_schema, relation.relname, runtime_role);
+
+            -- Table-level revokes do not clear explicit grants on individual columns.
+            SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum)
+              INTO granted_columns
+            FROM pg_attribute
+            WHERE attrelid = relation.oid AND attnum > 0 AND NOT attisdropped AND attacl IS NOT NULL;
+            IF granted_columns IS NOT NULL THEN
+              EXECUTE format('REVOKE ALL (%s) ON TABLE %I.%I FROM PUBLIC, %I',
+                             granted_columns, app_schema, relation.relname, runtime_role);
+            END IF;
+
+            IF relation.extname IS NULL AND relation.owner = migrator_role THEN
+              EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %I.%I TO %I',
+                             app_schema, relation.relname, runtime_role);
+            ELSIF relation.extname = 'postgis'
+                AND relation.relname IN ('spatial_ref_sys', 'geography_columns', 'geometry_columns') THEN
+              EXECUTE format('GRANT SELECT ON TABLE %I.%I TO %I, %I',
+                             app_schema, relation.relname, migrator_role, runtime_role);
+            END IF;
+          END LOOP;
+        END;
+        $permissions$;
+      - |
+        REVOKE ALL ON SCHEMA public
+          FROM "{{ database.roles.migrator.name }}", "{{ database.roles.runtime.name }}";
+        ALTER ROLE "{{ database.roles.migrator.name }}" IN DATABASE "{{ database.name }}"
+          SET search_path TO "{{ database.schema }}", pg_temp;
+        ALTER ROLE "{{ database.roles.runtime.name }}" IN DATABASE "{{ database.name }}"
+          SET search_path TO "{{ database.schema }}", pg_temp;
+  no_log: true
+  when: database.extensions | default([]) | length > 0
+
 - name: Configure existing application object privileges
   community.postgresql.postgresql_query:
     login_host: "{{ postgres_host }}"
@@ -100,6 +155,7 @@
         ON ALL SEQUENCES IN SCHEMA "{{ database.schema }}"
         TO "{{ database.roles.runtime.name }}";
   no_log: true
+  when: database.extensions | default([]) | length == 0
 
 - name: Configure existing migration object privileges
   community.postgresql.postgresql_query:
@@ -129,6 +185,12 @@
     login_db: "{{ database.name }}"
     query:
       - |
+        {% if database.extensions | default([]) | length > 0 %}
+        ALTER DEFAULT PRIVILEGES
+        FOR ROLE "{{ database.roles.migrator.name }}"
+        IN SCHEMA "{{ database.schema }}"
+        REVOKE ALL PRIVILEGES ON TABLES FROM PUBLIC, "{{ database.roles.runtime.name }}";
+        {% endif %}
         ALTER DEFAULT PRIVILEGES
         FOR ROLE "{{ database.roles.migrator.name }}"
         IN SCHEMA "{{ database.schema }}"
@@ -137,6 +199,12 @@
         TO "{{ database.roles.runtime.name }}";
 
       - |
+        {% if database.extensions | default([]) | length > 0 %}
+        ALTER DEFAULT PRIVILEGES
+        FOR ROLE "{{ database.roles.migrator.name }}"
+        IN SCHEMA "{{ database.schema }}"
+        REVOKE ALL PRIVILEGES ON SEQUENCES FROM PUBLIC, "{{ database.roles.runtime.name }}";
+        {% endif %}
         ALTER DEFAULT PRIVILEGES
         FOR ROLE "{{ database.roles.migrator.name }}"
         IN SCHEMA "{{ database.schema }}"

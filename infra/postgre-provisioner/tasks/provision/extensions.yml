@@ -1,0 +1,50 @@
+---
+- name: Validate placement and ownership of existing configured extensions
+  ansible.builtin.import_tasks: ../verification/extensions.yml
+  vars:
+    allow_missing_extensions: true
+
+- name: Install missing extensions only in a newly created application schema
+  when: extension_locations.results | selectattr('rowcount', 'equalto', 0) | list | length > 0
+  block:
+    - name: Check whether the application schema already exists
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port | int }}"
+        login_user: "{{ postgres_admin_user }}"
+        login_password: "{{ postgres_admin_password }}"
+        login_db: "{{ database.name }}"
+        query: SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = %(schema)s;
+        named_args:
+          schema: "{{ database.schema }}"
+      register: existing_extension_schema
+      changed_when: false
+      no_log: true
+
+    - name: Reject a pre-existing application schema with missing extensions
+      ansible.builtin.assert:
+        that: existing_extension_schema.rowcount == 0
+        fail_msg: >-
+          Required extensions are missing from {{ database.name }}, and application
+          schema {{ database.schema }} already exists. Its historical CREATE grants
+          cannot be established. Ask a database administrator to review the schema
+          and install missing extensions before retrying provisioning.
+
+    # Keep schema creation and all extension scripts in the same transaction.
+    - name: Create the application schema and install extensions as the administrator
+      community.postgresql.postgresql_query:
+        login_host: "{{ postgres_host }}"
+        login_port: "{{ postgres_port | int }}"
+        login_user: "{{ postgres_admin_user }}"
+        login_password: "{{ postgres_admin_password }}"
+        login_db: "{{ database.name }}"
+        query: |
+          SET LOCAL search_path TO pg_catalog, pg_temp;
+          CREATE SCHEMA "{{ database.schema }}";
+          {% for extension in database.extensions %}
+          CREATE EXTENSION "{{ extension | replace('"', '""') }}" WITH SCHEMA "{{ database.schema }}";
+          {% endfor %}
+      no_log: true
+
+- name: Verify installed extensions
+  ansible.builtin.import_tasks: ../verification/extensions.yml
