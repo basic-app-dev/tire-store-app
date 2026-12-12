@@ -34,7 +34,7 @@ class EmployeeAuthorizationMigrationTests {
 
         @BeforeAll
         void migrateDatabase() {
-            Flyway flyway = migrationConfiguration(jdbcUrl()).load();
+            Flyway flyway = migrationConfiguration(jdbcUrl()).target("2").load();
             assertEquals(2, flyway.migrate().migrationsExecuted);
             flyway.validate();
         }
@@ -320,9 +320,9 @@ class EmployeeAuthorizationMigrationTests {
                 String employeeBefore = queryString(runtime, employee);
                 long checksumBefore = queryLong(migrator, v1Checksum);
 
-                Flyway latest = migrationConfiguration(jdbcUrl()).load();
-                assertEquals(1, latest.migrate().migrationsExecuted);
-                latest.validate();
+                Flyway v2 = migrationConfiguration(jdbcUrl()).target("2").load();
+                assertEquals(1, v2.migrate().migrationsExecuted);
+                v2.validate();
 
                 assertEquals(customerBefore, queryString(runtime, customer));
                 assertEquals(employeeBefore, queryString(runtime, employee));
