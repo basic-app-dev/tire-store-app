@@ -89,6 +89,7 @@
     login_user: "{{ postgres_admin_user }}"
     login_password: "{{ postgres_admin_password }}"
     login_db: "{{ database.name }}"
+    autocommit: false
     query:
       - |
         GRANT SELECT, INSERT, UPDATE, DELETE
@@ -99,6 +100,18 @@
         GRANT USAGE, SELECT
         ON ALL SEQUENCES IN SCHEMA "{{ database.schema }}"
         TO "{{ database.roles.runtime.name }}";
+        {% if database.append_only_audit_table is defined %}
+        DO $audit_permissions$
+        BEGIN
+          IF pg_catalog.to_regclass('"{{ database.schema }}"."{{ database.append_only_audit_table }}"') IS NOT NULL THEN
+            REVOKE ALL PRIVILEGES ON TABLE "{{ database.schema }}"."{{ database.append_only_audit_table }}"
+              FROM PUBLIC, "{{ database.roles.runtime.name }}";
+            GRANT SELECT, INSERT ON TABLE "{{ database.schema }}"."{{ database.append_only_audit_table }}"
+              TO "{{ database.roles.runtime.name }}";
+          END IF;
+        END;
+        $audit_permissions$;
+        {% endif %}
   no_log: true
 
 - name: Configure existing migration object privileges

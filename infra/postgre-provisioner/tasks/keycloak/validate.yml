@@ -1,0 +1,45 @@
+---
+- name: Validate PostgreSQL connection configuration
+  ansible.builtin.assert:
+    that:
+      - postgres_host | length > 0
+      - postgres_port | int > 0
+      - postgres_port | int <= 65535
+      - postgres_admin_user | length > 0
+      - postgres_admin_password | length > 0
+    fail_msg: "Invalid PostgreSQL connection configuration."
+  no_log: true
+
+- name: Validate Keycloak database configuration
+  ansible.builtin.assert:
+    that:
+      - database.name == 'keycloak_db'
+      - database.schema == 'public'
+      - database.roles.owner.name == 'keycloak'
+      - database.roles.owner.name != postgres_admin_user
+    fail_msg: "Invalid Keycloak database configuration."
+
+- name: Validate Keycloak database credentials
+  ansible.builtin.assert:
+    that:
+      - lookup('ansible.builtin.env', database.roles.owner.password_env) | length > 0
+      - lookup('ansible.builtin.env', database.roles.owner.password_env) != postgres_admin_password
+    fail_msg: "Missing or invalid Keycloak database credentials."
+  no_log: true
+
+- name: Check PostgreSQL connectivity
+  community.postgresql.postgresql_ping:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+  register: postgres_connection
+  no_log: true
+
+- name: Verify PostgreSQL availability
+  ansible.builtin.assert:
+    that:
+      - postgres_connection.is_available
+      - postgres_connection.server_version.major | int >= 16
+    fail_msg: "PostgreSQL 16 or newer is required."
