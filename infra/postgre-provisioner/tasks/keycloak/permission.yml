@@ -1,0 +1,45 @@
+---
+- name: Revoke PUBLIC privileges on Keycloak database
+  community.postgresql.postgresql_privs:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+
+    type: database
+    objs: "{{ database.name }}"
+    roles: PUBLIC
+    privs: ALL
+    state: absent
+  no_log: true
+
+- name: Revoke PUBLIC privileges on Keycloak schema
+  community.postgresql.postgresql_privs:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+
+    type: schema
+    objs: "{{ database.schema }}"
+    roles: PUBLIC
+    privs: ALL
+    state: absent
+  no_log: true
+
+- name: Grant Keycloak schema privileges
+  community.postgresql.postgresql_privs:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+
+    type: schema
+    objs: "{{ database.schema }}"
+    roles: "{{ database.roles.owner.name }}"
+    privs: USAGE,CREATE
+    state: present
+  no_log: true
