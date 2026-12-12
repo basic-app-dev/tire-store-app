@@ -1,0 +1,307 @@
+---
+# ==========================================================
+# Authentication
+# ==========================================================
+
+- name: Verify Keycloak database authentication
+  community.postgresql.postgresql_ping:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ database.roles.owner.name }}"
+    login_password: "{{ lookup('ansible.builtin.env', database.roles.owner.password_env) }}"
+    login_db: "{{ database.name }}"
+  register: keycloak_connection
+  no_log: true
+
+- name: Assert successful Keycloak authentication
+  ansible.builtin.assert:
+    that:
+      - keycloak_connection.is_available
+    fail_msg: "Keycloak database authentication failed."
+    success_msg: "Keycloak database authentication passed."
+
+# ==========================================================
+# Role Attributes
+# ==========================================================
+
+- name: Inspect Keycloak PostgreSQL role attributes
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      SELECT
+        rolcanlogin,
+        rolsuper,
+        rolcreatedb,
+        rolcreaterole,
+        rolreplication,
+        rolbypassrls
+      FROM pg_roles
+      WHERE rolname = %(role_name)s;
+    named_args:
+      role_name: "{{ database.roles.owner.name }}"
+  register: keycloak_role
+  no_log: true
+
+- name: Assert Keycloak role attributes
+  ansible.builtin.assert:
+    that:
+      - keycloak_role.query_result | length == 1
+      - keycloak_role.query_result[0].rolcanlogin
+      - not keycloak_role.query_result[0].rolsuper
+      - not keycloak_role.query_result[0].rolcreatedb
+      - not keycloak_role.query_result[0].rolcreaterole
+      - not keycloak_role.query_result[0].rolreplication
+      - not keycloak_role.query_result[0].rolbypassrls
+    fail_msg: "Keycloak role has invalid attributes."
+    success_msg: "Keycloak role attributes are valid."
+
+# ==========================================================
+# Database Ownership
+# ==========================================================
+
+- name: Inspect Keycloak database ownership
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      SELECT pg_get_userbyid(datdba) AS owner
+      FROM pg_database
+      WHERE datname = %(database_name)s;
+    named_args:
+      database_name: "{{ database.name }}"
+  register: keycloak_ownership
+  no_log: true
+
+- name: Assert Keycloak database ownership
+  ansible.builtin.assert:
+    that:
+      - keycloak_ownership.query_result | length == 1
+      - keycloak_ownership.query_result[0].owner == database.roles.owner.name
+    fail_msg: "Keycloak database ownership is invalid."
+    success_msg: "Keycloak owns its dedicated database."
+
+# ==========================================================
+# Database and Schema Privileges
+# ==========================================================
+
+- name: Inspect Keycloak effective privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query: |
+      SELECT
+        has_database_privilege(
+          %(role_name)s,
+          %(database_name)s,
+          'CONNECT'
+        ) AS can_connect,
+
+        has_schema_privilege(
+          %(role_name)s,
+          %(schema_name)s,
+          'USAGE'
+        ) AS can_use_schema,
+
+        has_schema_privilege(
+          %(role_name)s,
+          %(schema_name)s,
+          'CREATE'
+        ) AS can_create_objects;
+    named_args:
+      role_name: "{{ database.roles.owner.name }}"
+      database_name: "{{ database.name }}"
+      schema_name: "{{ database.schema }}"
+  register: keycloak_privileges
+  no_log: true
+
+- name: Assert Keycloak effective privileges
+  ansible.builtin.assert:
+    that:
+      - keycloak_privileges.query_result[0].can_connect
+      - keycloak_privileges.query_result[0].can_use_schema
+      - keycloak_privileges.query_result[0].can_create_objects
+    fail_msg: "Keycloak database privileges are invalid."
+    success_msg: "Keycloak has required database and schema privileges."
+
+# ==========================================================
+# Database Operations
+# ==========================================================
+
+- name: Verify Keycloak DDL and CRUD operations
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ database.roles.owner.name }}"
+    login_password: "{{ lookup('ansible.builtin.env', database.roles.owner.password_env) }}"
+    login_db: "{{ database.name }}"
+    query: |
+      DO $$
+      DECLARE
+        actual_value TEXT;
+      BEGIN
+        CREATE TABLE "{{ database.schema }}".__keycloak_provisioner_test (
+          id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+          value TEXT NOT NULL
+        );
+
+        INSERT INTO "{{ database.schema }}".__keycloak_provisioner_test (value)
+        VALUES ('initial');
+
+        SELECT value INTO actual_value
+        FROM "{{ database.schema }}".__keycloak_provisioner_test
+        WHERE id = 1;
+
+        IF actual_value IS DISTINCT FROM 'initial' THEN
+          RAISE EXCEPTION 'SELECT verification failed';
+        END IF;
+
+        UPDATE "{{ database.schema }}".__keycloak_provisioner_test
+        SET value = 'updated'
+        WHERE id = 1;
+
+        SELECT value INTO actual_value
+        FROM "{{ database.schema }}".__keycloak_provisioner_test
+        WHERE id = 1;
+
+        IF actual_value IS DISTINCT FROM 'updated' THEN
+          RAISE EXCEPTION 'UPDATE verification failed';
+        END IF;
+
+        ALTER TABLE "{{ database.schema }}".__keycloak_provisioner_test
+        ADD COLUMN verified BOOLEAN DEFAULT TRUE;
+
+        DELETE FROM "{{ database.schema }}".__keycloak_provisioner_test
+        WHERE id = 1;
+
+        IF EXISTS (
+          SELECT 1
+          FROM "{{ database.schema }}".__keycloak_provisioner_test
+        ) THEN
+          RAISE EXCEPTION 'DELETE verification failed';
+        END IF;
+
+        DROP TABLE "{{ database.schema }}".__keycloak_provisioner_test;
+      END;
+      $$;
+  changed_when: false
+  no_log: true
+
+# ==========================================================
+# Outbound Database Isolation
+# ==========================================================
+
+- name: Inspect Keycloak access to other databases
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      SELECT datname
+      FROM pg_database
+      WHERE datname <> %(database_name)s
+        AND datallowconn
+        AND has_database_privilege(
+          %(role_name)s,
+          oid,
+          'CONNECT'
+        );
+    named_args:
+      database_name: "{{ database.name }}"
+      role_name: "{{ database.roles.owner.name }}"
+  register: keycloak_external_access
+  no_log: true
+
+- name: Assert Keycloak cannot access other databases
+  ansible.builtin.assert:
+    that:
+      - keycloak_external_access.query_result | length == 0
+    fail_msg: >-
+      Keycloak can access unauthorized databases:
+      {{ keycloak_external_access.query_result }}
+    success_msg: "Keycloak cannot connect to other databases."
+
+# ==========================================================
+# Inbound Database Isolation
+# ==========================================================
+
+- name: Inspect unauthorized access to Keycloak database
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      SELECT rolname
+      FROM pg_roles
+      WHERE rolcanlogin
+        AND NOT rolsuper
+        AND rolname <> %(role_name)s
+        AND rolname <> %(admin_name)s
+        AND has_database_privilege(
+          oid,
+          %(database_name)s,
+          'CONNECT'
+        );
+    named_args:
+      role_name: "{{ database.roles.owner.name }}"
+      admin_name: "{{ postgres_admin_user }}"
+      database_name: "{{ database.name }}"
+  register: keycloak_inbound_access
+  no_log: true
+
+- name: Assert other roles cannot access Keycloak database
+  ansible.builtin.assert:
+    that:
+      - keycloak_inbound_access.query_result | length == 0
+    fail_msg: >-
+      Unauthorized roles can access Keycloak database:
+      {{ keycloak_inbound_access.query_result }}
+    success_msg: "Keycloak database is isolated from other login roles."
+
+# ==========================================================
+# Role Membership Isolation
+# ==========================================================
+
+- name: Inspect Keycloak membership in other roles
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      SELECT rolname
+      FROM pg_roles
+      WHERE rolname <> %(role_name)s
+        AND rolname <> 'pg_database_owner'
+        AND (
+          pg_has_role(%(role_name)s, oid, 'MEMBER')
+          OR pg_has_role(%(role_name)s, oid, 'USAGE')
+          OR pg_has_role(%(role_name)s, oid, 'SET')
+        );
+    named_args:
+      role_name: "{{ database.roles.owner.name }}"
+  register: keycloak_memberships
+  no_log: true
+
+- name: Assert Keycloak role membership isolation
+  ansible.builtin.assert:
+    that:
+      - keycloak_memberships.query_result | length == 0
+    fail_msg: >-
+      Keycloak has unauthorized role memberships:
+      {{ keycloak_memberships.query_result }}
+    success_msg: "Keycloak has no unauthorized role memberships."
