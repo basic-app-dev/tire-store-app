@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -21,6 +22,8 @@ import static com.tirestore.identityaccess.database.DatabaseTestSupport.MIGRATOR
 import static com.tirestore.identityaccess.database.DatabaseTestSupport.MIGRATOR_USER;
 import static java.util.stream.Collectors.joining;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -304,6 +307,243 @@ class EmployeeLifecycleMigrationTests {
         }
     }
 
+    @Nested
+    class HardenedDatabase extends DatabaseTestSupport {
+
+        @BeforeAll
+        void migrateDatabase() {
+            Flyway flyway = migrationConfiguration(jdbcUrl()).target("6").load();
+            assertEquals(6, flyway.migrate().migrationsExecuted);
+            flyway.validate();
+            assertEquals(0, flyway.migrate().migrationsExecuted);
+        }
+
+        @Test
+        void runtimeAppendsAndReadsAuditEventsWithOnlyTheRequiredPrivileges() throws SQLException {
+            try (Connection runtime = runtimeConnection(); Connection migrator = migratorConnection()) {
+                assertEquals(List.of("1", "2", "3", "4", "5", "6"), queryRows(migrator,
+                        "SELECT version FROM " + HISTORY + " WHERE success AND version IS NOT NULL ORDER BY installed_rank"));
+                assertHardenedPrivileges(this, runtime);
+                UUID employee = insertEmployee(this, runtime);
+                UUID actor = insertEmployee(this, runtime);
+                UUID event = insertAuditEvent(runtime, employee, "PROVISIONED", "EMPLOYEE", actor);
+                UUID systemEvent = insertAuditEvent(runtime, employee, "BOOTSTRAP_CREATED", "SYSTEM_BOOTSTRAP");
+
+                assertEquals(actor.toString(), queryString(runtime,
+                        "SELECT actor_employee_id::text FROM %s WHERE id = '%s'".formatted(AUDIT_LOG, event)));
+                assertNull(queryString(runtime,
+                        "SELECT actor_employee_id FROM %s WHERE id = '%s'".formatted(AUDIT_LOG, systemEvent)));
+                List<String> before = snapshotRows(this, runtime, List.of(AUDIT_LOG));
+                assertPermissionDenied(() -> update(runtime,
+                        "UPDATE %s SET reason = 'changed' WHERE id = '%s'".formatted(AUDIT_LOG, event)));
+                assertPermissionDenied(() -> update(runtime,
+                        "DELETE FROM %s WHERE id = '%s'".formatted(AUDIT_LOG, event)));
+                assertPermissionDenied(() -> execute(runtime, "TRUNCATE TABLE " + AUDIT_LOG));
+                assertPermissionDenied(() -> execute(runtime, "ALTER TABLE " + AUDIT_LOG + " ADD COLUMN forbidden text"));
+                assertPermissionDenied(() -> execute(runtime, "DROP TABLE " + AUDIT_LOG));
+                assertPermissionDenied(() -> queryLong(runtime, "SELECT count(*) FROM " + HISTORY));
+                assertPermissionDenied(() -> execute(runtime, "UPDATE " + HISTORY + " SET success = false"));
+                assertEquals(before, snapshotRows(this, runtime, List.of(AUDIT_LOG)));
+            }
+        }
+
+        @Test
+        void retainsActorAndSubjectWhileNormalLifecycleTransactionsCanCommit() throws SQLException {
+            try (Connection runtime = runtimeConnection()) {
+                UUID employee = insertEmployee(this, runtime);
+                UUID actor = insertEmployee(this, runtime);
+                UUID event = insertAuditEvent(runtime, employee, "PROVISIONED", "EMPLOYEE", actor);
+                assertSqlState("23503", () -> insertAuditEvent(runtime, employee, "PROVISIONED", "EMPLOYEE", UUID.randomUUID()));
+                for (UUID referenced : List.of(actor, employee)) {
+                    assertSqlState("23503", () -> update(runtime,
+                            "DELETE FROM identity_access.employees WHERE id = '%s'".formatted(referenced)));
+                }
+                assertEquals(actor.toString(), queryString(runtime,
+                        "SELECT actor_employee_id::text FROM %s WHERE id = '%s'".formatted(AUDIT_LOG, event)));
+
+                assertEquals(1, update(runtime,
+                        "UPDATE identity_access.employees SET account_status = 'ACTIVE' WHERE id = '%s'".formatted(employee)));
+                UUID pending = insertSyncTask(runtime, employee, UUID.randomUUID(), "RESEND_INVITATION", null, "PENDING");
+
+                runtime.setAutoCommit(false);
+                assertEquals(1, update(runtime, """
+                        UPDATE %s SET worker_owner = 'test-worker', lease_expires_at = NOW() + INTERVAL '30 seconds',
+                            task_version = task_version + 1
+                        WHERE id = '%s' AND status = 'PENDING' AND task_version = 0
+                        """.formatted(SYNC_TASKS, pending)));
+                assertEquals(1, update(runtime, """
+                        UPDATE identity_access.employees
+                        SET account_status = 'INACTIVE', lifecycle_version = lifecycle_version + 1,
+                            deactivated_at = NOW(), deactivated_by_employee_id = '%s'
+                        WHERE id = '%s' AND account_status = 'ACTIVE'
+                        """.formatted(actor, employee)));
+                assertEquals(1, update(runtime, """
+                        UPDATE %s SET status = 'SUPERSEDED', task_version = task_version + 1
+                        WHERE id = '%s' AND status = 'PENDING' AND task_version = 1
+                        """.formatted(SYNC_TASKS, pending)));
+                assertEquals(1, update(runtime, """
+                        INSERT INTO %s (employee_id, event_type, from_status, to_status, actor_employee_id, actor_type)
+                        VALUES ('%s', 'DEACTIVATED', 'ACTIVE', 'INACTIVE', '%s', 'EMPLOYEE')
+                        """.formatted(AUDIT_LOG, employee, actor)));
+                runtime.commit();
+
+                assertEquals("INACTIVE", queryString(runtime,
+                        "SELECT account_status FROM identity_access.employees WHERE id = '%s'".formatted(employee)));
+                assertEquals("SUPERSEDED|2", queryString(runtime,
+                        "SELECT concat_ws('|', status, task_version) FROM %s WHERE id = '%s'".formatted(SYNC_TASKS, pending)));
+                assertEquals(1, queryLong(runtime, """
+                        SELECT count(*) FROM %s WHERE employee_id = '%s' AND event_type = 'DEACTIVATED'
+                        """.formatted(AUDIT_LOG, employee)));
+            }
+        }
+
+        @Test
+        @Timeout(180)
+        void repeatProvisioningPreservesAuditDataOwnershipAndEffectivePrivileges() throws Exception {
+            try (Connection runtime = runtimeConnection(); Connection migrator = migratorConnection()) {
+                UUID employee = insertEmployee(this, runtime);
+                insertAuditEvent(runtime, employee, "ACTIVATED", "RECOVERY_WORKER");
+                List<String> before = snapshotRows(this, runtime, List.of(AUDIT_LOG));
+                for (int run = 0; run < 2; run++) {
+                    provisionDatabase();
+                    assertHardenedPrivileges(this, runtime);
+                    assertEquals(before, snapshotRows(this, runtime, List.of(AUDIT_LOG)));
+                    assertEquals(MIGRATOR_USER, queryString(migrator,
+                            "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = '%s'::regclass".formatted(AUDIT_LOG)));
+                    assertEquals(List.of(ADMIN_USER, ADMIN_USER), queryRows(migrator, """
+                            SELECT pg_get_userbyid(nspowner) FROM pg_namespace
+                            WHERE nspname IN ('flyway_metadata', 'identity_access') ORDER BY nspname
+                            """));
+                    assertPermissionDenied(() -> queryLong(runtime, "SELECT count(*) FROM " + HISTORY));
+                }
+            }
+        }
+    }
+
+    @Nested
+    class HardenedFromV3 extends DatabaseTestSupport {
+
+        @Test
+        void preservesExistingRecordsAndChecksums() throws Exception {
+            verifyUpgradeToV6(this, 3);
+        }
+    }
+
+    @Nested
+    class HardenedFromV4 extends DatabaseTestSupport {
+
+        @Test
+        void preservesExistingRecordsAndRequiresV5() throws Exception {
+            verifyUpgradeToV6(this, 4);
+        }
+    }
+
+    @Nested
+    class HardenedFromV5 extends DatabaseTestSupport {
+
+        @Test
+        void preservesExistingRecordsAndChecksums() throws Exception {
+            verifyUpgradeToV6(this, 5);
+        }
+    }
+
+    private static void verifyUpgradeToV6(DatabaseTestSupport database, int startingVersion) throws Exception {
+        Flyway previous = migrationConfiguration(database.jdbcUrl()).target(Integer.toString(startingVersion)).load();
+        assertEquals(startingVersion, previous.migrate().migrationsExecuted);
+        previous.validate();
+
+        try (Connection runtime = database.runtimeConnection(); Connection migrator = database.migratorConnection()) {
+            UUID employee = insertEmployee(database, runtime);
+            database.update(runtime, """
+                    INSERT INTO identity_access.global_role_assignments (employee_id, role_name)
+                    VALUES ('%s', 'super_admin')
+                    """.formatted(employee));
+            database.update(runtime, """
+                    INSERT INTO identity_access.employee_provisioning_attempts
+                        (requesting_employee_id, idempotency_key, request_hash, target_email,
+                         target_first_name, target_last_name, requested_role_name, status, expires_at)
+                    VALUES ('%s', gen_random_uuid(), repeat('b', 64), 'lifecycle-upgrade@example.test',
+                            'Test', 'Target', 'super_admin', 'COMPLETED', NOW() + INTERVAL '60 days')
+                    """.formatted(employee));
+            List<String> tables = new ArrayList<>(List.of("identity_access.employees",
+                    "identity_access.global_role_assignments", "identity_access.employee_provisioning_attempts"));
+            if (startingVersion >= 4) {
+                UUID actor = insertEmployee(database, runtime);
+                insertSyncTask(runtime, employee, UUID.randomUUID(), "DEACTIVATE_KEYCLOAK", false, "PENDING");
+                insertAuditEvent(runtime, employee, "PROVISIONED", "EMPLOYEE", actor);
+                insertAuditEvent(runtime, employee, "BOOTSTRAP_CREATED", "SYSTEM_BOOTSTRAP");
+                tables.addAll(List.of(SYNC_TASKS, AUDIT_LOG));
+            }
+            if (startingVersion == 5) {
+                assertEquals(1, database.update(runtime, """
+                        INSERT INTO identity_access.system_bootstrap_state
+                            (bootstrap_key, bootstrapped_employee_id, identity_issuer, identity_subject)
+                        SELECT 'INITIAL_SUPER_ADMIN', id, identity_issuer, identity_subject
+                        FROM identity_access.employees WHERE id = '%s'
+                        """.formatted(employee)));
+                tables.add("identity_access.system_bootstrap_state");
+            }
+
+            String priorChecksums = """
+                    SELECT concat_ws('|', version, checksum) FROM %s
+                    WHERE success AND version::integer <= %d ORDER BY installed_rank
+                    """.formatted(HISTORY, startingVersion);
+            List<String> checksums = queryRows(migrator, priorChecksums);
+            assertEquals(startingVersion, checksums.size());
+            List<String> before = snapshotRows(database, runtime, tables);
+            if (startingVersion == 4) {
+                assertV6RequiresBootstrapState(database, migrator);
+            }
+
+            Flyway latest = migrationConfiguration(database.jdbcUrl()).target("6").load();
+            assertEquals(6 - startingVersion, latest.migrate().migrationsExecuted);
+            latest.validate();
+            assertEquals(checksums, queryRows(migrator, priorChecksums));
+            assertEquals(before, snapshotRows(database, runtime, tables));
+            assertHardenedPrivileges(database, runtime);
+        }
+    }
+
+    private static void assertV6RequiresBootstrapState(DatabaseTestSupport database, Connection migrator) throws Exception {
+        try (var resource = EmployeeLifecycleMigrationTests.class
+                .getResourceAsStream("/db/migration/V6__harden_employee_lifecycle_audit_log.sql")) {
+            assertNotNull(resource);
+            String sql = new String(resource.readAllBytes(), StandardCharsets.UTF_8);
+            assertSqlState("55000", () -> database.execute(migrator, sql));
+        }
+    }
+
+    private static List<String> snapshotRows(DatabaseTestSupport database, Connection connection, List<String> tables)
+            throws SQLException {
+        List<String> rows = new ArrayList<>();
+        for (String table : tables) {
+            rows.add(database.queryString(connection, """
+                    SELECT COALESCE(jsonb_agg(to_jsonb(stored_row) ORDER BY to_jsonb(stored_row)), '[]'::jsonb)::text
+                    FROM %s AS stored_row
+                    """.formatted(table)));
+        }
+        return rows;
+    }
+
+    private static void assertHardenedPrivileges(DatabaseTestSupport database, Connection runtime) throws SQLException {
+        assertEquals(DatabaseTestSupport.RUNTIME_USER, database.queryString(runtime, "SELECT current_user"));
+        assertEquals(List.of("INSERT", "SELECT"), queryRows(runtime, """
+                SELECT privilege
+                FROM unnest(ARRAY['DELETE', 'INSERT', 'REFERENCES', 'SELECT', 'TRIGGER', 'TRUNCATE', 'UPDATE']) AS privilege
+                WHERE has_table_privilege('%s', privilege)
+                ORDER BY privilege
+                """.formatted(AUDIT_LOG)));
+        assertFalse(database.queryBoolean(runtime, "SELECT has_any_column_privilege('%s', 'UPDATE')".formatted(AUDIT_LOG)));
+        assertFalse(database.queryBoolean(runtime, "SELECT pg_has_role('%s', 'MEMBER')".formatted(MIGRATOR_USER)));
+        assertTrue(database.queryBoolean(runtime, "SELECT has_schema_privilege('%s', 'USAGE')".formatted(APPLICATION_SCHEMA)));
+        assertFalse(database.queryBoolean(runtime, "SELECT has_schema_privilege('%s', 'CREATE')".formatted(APPLICATION_SCHEMA)));
+        assertFalse(database.queryBoolean(runtime, "SELECT has_schema_privilege('%s', 'USAGE')".formatted(MIGRATION_SCHEMA)));
+        assertTrue(database.queryBoolean(runtime, """
+                SELECT bool_and(has_table_privilege('%s', privilege))
+                FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) AS privilege
+                """.formatted(SYNC_TASKS)));
+    }
+
     private static FluentConfiguration migrationConfiguration(String jdbcUrl) {
         return Flyway.configure()
                 .dataSource(jdbcUrl, MIGRATOR_USER, MIGRATOR_PASSWORD)
@@ -345,13 +585,20 @@ class EmployeeLifecycleMigrationTests {
 
     private static UUID insertAuditEvent(Connection connection, UUID employee, String eventType, String actorType)
             throws SQLException {
+        return insertAuditEvent(connection, employee, eventType, actorType, null);
+    }
+
+    private static UUID insertAuditEvent(Connection connection, UUID employee, String eventType, String actorType, UUID actor)
+            throws SQLException {
         try (var insert = connection.prepareStatement("""
-                INSERT INTO identity_access.employee_lifecycle_audit_log (employee_id, event_type, to_status, actor_type)
-                VALUES (?, ?, 'ACTIVE', ?) RETURNING id
+                INSERT INTO identity_access.employee_lifecycle_audit_log
+                    (employee_id, event_type, to_status, actor_type, actor_employee_id)
+                VALUES (?, ?, 'ACTIVE', ?, ?) RETURNING id
                 """)) {
             insert.setObject(1, employee);
             insert.setString(2, eventType);
             insert.setString(3, actorType);
+            insert.setObject(4, actor, Types.OTHER);
             return insertId(insert);
         }
     }
