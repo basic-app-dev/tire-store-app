@@ -107,6 +107,42 @@ class FinalSuperAdminGuardTests extends AuthorizationDatabaseTestSupport {
     }
 
     @Test
+    void selfRevocationCommitsAndRemovesGlobalAuthority() {
+        UUID revokingAdmin = employee(ACTIVE);
+        UUID assignment = grantSuperAdmin(revokingAdmin);
+        UUID remainingAdmin = employee(ACTIVE);
+        grantSuperAdmin(remainingAdmin);
+        assertThat(activeAdminCount()).isEqualTo(2);
+
+        transaction.executeWithoutResult(status -> {
+            guard().requireGlobalRoleRevocation(revokingAdmin, revokingAdmin, assignment);
+            assertThat(jdbc.update("""
+                    UPDATE identity_access.global_role_assignments
+                    SET is_active = FALSE, revoked_at = now(), revoked_by_employee_id = ?
+                    WHERE id = ? AND is_active
+                    """, revokingAdmin, assignment)).isEqualTo(1);
+        });
+
+        assertThat(jdbc.queryForMap("""
+                SELECT employee_id, role_name, is_active, revoked_at, revoked_by_employee_id
+                FROM identity_access.global_role_assignments
+                WHERE id = ?
+                """, assignment))
+                .containsEntry("employee_id", revokingAdmin)
+                .containsEntry("role_name", SUPER_ADMIN.value())
+                .containsEntry("is_active", false)
+                .containsEntry("revoked_by_employee_id", revokingAdmin)
+                .hasEntrySatisfying("revoked_at", revokedAt -> assertThat(revokedAt).isNotNull());
+        assertThat(accountStatus(revokingAdmin)).isEqualTo(ACTIVE.name());
+        assertThat(activeAdminCount()).isEqualTo(1);
+
+        denied(FORBIDDEN, () -> transaction.executeWithoutResult(status ->
+                guard().requireGlobalRoleGrant(revokingAdmin, revokingAdmin, SUPER_ADMIN)));
+        transaction.executeWithoutResult(status ->
+                guard().requireGlobalRoleGrant(remainingAdmin, revokingAdmin, SUPER_ADMIN));
+    }
+
+    @Test
     void aRolledBackRemovalPreservesBothAdminsAndReleasesTheGlobalLock() {
         UUID first = employee(ACTIVE);
         UUID second = employee(ACTIVE);
