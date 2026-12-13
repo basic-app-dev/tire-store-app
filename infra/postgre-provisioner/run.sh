@@ -1,4 +1,3 @@
-
 #!/usr/bin/env bash
 
 set -euo pipefail
@@ -50,15 +49,21 @@ Commands:
         Harden and provision a service database, schema,
         roles and permissions.
 
+        Supports both microservices and Keycloak.
+
     verify <service>
         Verify service database configuration, permissions,
         operations and isolation.
+
+        Supports both microservices and Keycloak.
 
     fresh-provision <service>
         Test provisioning against a temporary PostgreSQL instance.
         Verify fresh provisioning, repeated provisioning,
         data preservation and database permissions.
         Automatically clean up temporary containers and volumes.
+
+        Supported for microservices only.
 
     help
         Display this help message.
@@ -79,11 +84,19 @@ Examples:
 
     ./run.sh fresh-provision identity-access
 
+    ./run.sh provision keycloak
+
+    ./run.sh verify keycloak
+
 Additional Ansible options:
 
     ./run.sh provision automotive-product --syntax-check
 
     ./run.sh verify automotive-product --list-tasks
+
+    ./run.sh provision keycloak --syntax-check
+
+    ./run.sh verify keycloak --list-tasks
 
     ./run.sh snapshot -v
 
@@ -91,6 +104,8 @@ Note:
 
     fresh-provision does not accept additional Ansible options
     to prevent overriding temporary database connection settings.
+
+    fresh-provision is not supported for Keycloak.
 
 EOF
 }
@@ -220,10 +235,20 @@ provision() {
 
     log_info "Provisioning service: $service"
 
-    run_playbook \
-        "provision.yml" \
-        -e "service=${service}" \
-        "$@"
+    if [[ "$service" == "keycloak" ]]; then
+
+        run_playbook \
+            "keycloak/provision-keycloak.yml" \
+            "$@"
+
+    else
+
+        run_playbook \
+            "provision.yml" \
+            -e "service=${service}" \
+            "$@"
+
+    fi
 }
 
 # ==========================================================
@@ -240,10 +265,20 @@ verify() {
 
     log_info "Verifying service: $service"
 
-    run_playbook \
-        "verify.yml" \
-        -e "service=${service}" \
-        "$@"
+    if [[ "$service" == "keycloak" ]]; then
+
+        run_playbook \
+            "keycloak/verify-keycloak.yml" \
+            "$@"
+
+    else
+
+        run_playbook \
+            "verify.yml" \
+            -e "service=${service}" \
+            "$@"
+
+    fi
 }
 
 # ==========================================================
@@ -257,6 +292,18 @@ fresh_provision() {
     validate_service "$service"
 
     shift
+
+    if [[ "$service" == "keycloak" ]]; then
+
+        log_error "Fresh provisioning is not supported for Keycloak."
+        log_info "Use the following commands instead:"
+
+        echo "    ./run.sh provision keycloak"
+        echo "    ./run.sh verify keycloak"
+
+        return 1
+
+    fi
 
     if [[ $# -ne 0 ]]; then
         log_error "fresh-provision does not accept additional Ansible options."

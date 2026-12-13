@@ -3,6 +3,7 @@ database:
   name: identity_access_db
   schema: identity_access
   migration_schema: flyway_metadata
+  append_only_audit_table: employee_lifecycle_audit_log
 
   roles:
     migrator:
