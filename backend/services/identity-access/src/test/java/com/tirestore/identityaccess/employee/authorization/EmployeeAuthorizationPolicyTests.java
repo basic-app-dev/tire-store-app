@@ -13,6 +13,7 @@ import com.tirestore.identityaccess.employee.role.StoreRoleAssignmentRepository.
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static com.tirestore.identityaccess.employee.EmployeeAccountStatus.ACTIVE;
 import static com.tirestore.identityaccess.employee.EmployeeAccountStatus.INACTIVE;
@@ -122,6 +123,31 @@ class EmployeeAuthorizationPolicyTests {
         guard.requireInitialStoreRole(caller, otherStore, SHOP_WORKER);
         guard.requireInitialStoreRole(caller, otherStore, STORE_MANAGER);
         guard.requireInitialGlobalRole(caller, SUPER_ADMIN);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void nonAdministrativeCallersReceiveForbiddenRegardlessOfLifecycleTargetExistence(boolean targetExists) {
+        var worker = assignment(store, SHOP_WORKER);
+        var inactiveTarget = targetExists ? employee(INACTIVE, worker) : null;
+        var activeTarget = targetExists ? employee(ACTIVE, worker) : null;
+
+        for (var actor : List.of(employee(ACTIVE), employee(ACTIVE, worker))) {
+            given(actor, inactiveTarget);
+            denied(FORBIDDEN, () -> guard.requireReactivation(caller, target));
+            denied(FORBIDDEN, () -> EmployeeAuthorizationGuard.authorizeDeactivation(
+                    new LockedEmployees(actor, activeTarget)));
+        }
+    }
+
+    @Test
+    void administrativeCallersReceiveEmployeeNotFoundForMissingLifecycleTargets() {
+        for (var actor : List.of(manager(ACTIVE), admin(ACTIVE))) {
+            given(actor, null);
+            denied(EMPLOYEE_NOT_FOUND, () -> guard.requireReactivation(caller, target));
+            denied(EMPLOYEE_NOT_FOUND, () -> EmployeeAuthorizationGuard.authorizeDeactivation(
+                    new LockedEmployees(actor, null)));
+        }
     }
 
     @Test

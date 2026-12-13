@@ -118,8 +118,13 @@ public class EmployeeAuthorizationGuard {
     private static LockedEmployee requireLifecycleAuthority(LockedEmployees employees, EmployeeAccountStatus state) {
         LockedEmployee caller = employees.caller();
         requireActiveCaller(caller);
+        boolean superAdmin = caller.isSuperAdmin();
+        if (!superAdmin && caller.storeRoles().stream().noneMatch(
+                assignment -> StoreRole.STORE_MANAGER.value().equals(assignment.getRoleName()))) {
+            throw new EmployeeAuthorizationException(FORBIDDEN);
+        }
         LockedEmployee target = requireTarget(employees);
-        if (!caller.isSuperAdmin() && !managesLifecycleTarget(caller, target)) {
+        if (!superAdmin && !managesLifecycleTarget(caller, target)) {
             throw new EmployeeAuthorizationException(FORBIDDEN);
         }
         if (target.status() != state) {
