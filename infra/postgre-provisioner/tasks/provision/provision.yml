@@ -1,5 +1,39 @@
 
 ---
+- name: Inspect the database before provisioning extensions
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      SELECT datallowconn, pg_catalog.pg_get_userbyid(datdba) = current_user AS owned_by_admin
+      FROM pg_catalog.pg_database
+      WHERE datname = %(database)s;
+    named_args:
+      database: "{{ database.name }}"
+  register: extension_database
+  changed_when: false
+  no_log: true
+  when: database.extensions | default([]) | length > 0
+
+- name: Require existing extension databases to have the expected owner and allow connections
+  ansible.builtin.assert:
+    that:
+      - extension_database.query_result[0].owned_by_admin
+      - extension_database.query_result[0].datallowconn
+    fail_msg: >-
+      Existing database {{ database.name }} must be owned by {{ postgres_admin_user }}
+      and allow connections. Review its ownership and connection state before provisioning.
+      An interrupted first run can leave connections disabled. From the maintenance
+      database, verify the owner, datallowconn, and connection grants. An administrator
+      can enable connections and retry after confirming the database should be open
+      and its grants are restricted. Provisioning leaves existing disabled databases closed.
+  when:
+    - database.extensions | default([]) | length > 0
+    - extension_database.rowcount > 0
+
 - name: Create service PostgreSQL roles
   community.postgresql.postgresql_user:
     login_host: "{{ postgres_host }}"
@@ -27,6 +61,67 @@
     owner: "{{ postgres_admin_user }}"
     template: template0
     state: present
+  when: database.extensions | default([]) | length == 0
+
+- name: Create a new extension database with connections disabled
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    autocommit: true
+    query: |
+      CREATE DATABASE "{{ database.name }}" WITH TEMPLATE template0 ALLOW_CONNECTIONS false;
+  no_log: true
+  when:
+    - database.extensions | default([]) | length > 0
+    - extension_database.rowcount == 0
+
+- name: Secure the extension database before opening connections or installing extensions
+  ansible.builtin.import_tasks: database-privileges.yml
+  when: database.extensions | default([]) | length > 0
+
+- name: Enable connections to the newly created extension database
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: ALTER DATABASE "{{ database.name }}" ALLOW_CONNECTIONS true;
+  no_log: true
+  when:
+    - database.extensions | default([]) | length > 0
+    - extension_database.rowcount == 0
+
+- name: Inspect ownership of existing service schemas
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query: |
+      SELECT nspname AS schema_name, pg_catalog.pg_get_userbyid(nspowner) AS owner
+      FROM pg_catalog.pg_namespace
+      WHERE nspname IN (%(application_schema)s, %(migration_schema)s)
+        AND pg_catalog.pg_get_userbyid(nspowner) <> current_user;
+    named_args:
+      application_schema: "{{ database.schema }}"
+      migration_schema: "{{ database.migration_schema }}"
+  register: unexpected_schema_owners
+  changed_when: false
+  no_log: true
+  when: database.extensions | default([]) | length > 0
+
+- name: Reject unexpected schema ownership
+  ansible.builtin.assert:
+    that: unexpected_schema_owners.rowcount == 0
+    fail_msg: >-
+      Existing service schemas in {{ database.name }} must be owned by {{ postgres_admin_user }}.
+      Found: {{ unexpected_schema_owners.query_result }}.
+  when: database.extensions | default([]) | length > 0
 
 - name: Create service schema
   community.postgresql.postgresql_schema:
@@ -38,6 +133,11 @@
     name: "{{ database.schema }}"
     owner: "{{ postgres_admin_user }}"
     state: present
+  when: database.extensions | default([]) | length == 0
+
+- name: Provision the application schema and required extensions before granting schema access
+  ansible.builtin.import_tasks: extensions.yml
+  when: database.extensions | default([]) | length > 0
 
 - name: Create migration metadata schema
   community.postgresql.postgresql_schema:
@@ -49,14 +149,3 @@
     name: "{{ database.migration_schema }}"
     owner: "{{ postgres_admin_user }}"
     state: present
-
-- name: Install required PostgreSQL extensions
-  community.postgresql.postgresql_ext:
-    login_host: "{{ postgres_host }}"
-    login_port: "{{ postgres_port | int }}"
-    login_user: "{{ postgres_admin_user }}"
-    login_password: "{{ postgres_admin_password }}"
-    login_db: "{{ database.name }}"
-    name: "{{ item }}"
-    state: present
-  loop: "{{ database.extensions | default([]) }}"
