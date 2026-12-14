@@ -333,7 +333,7 @@ CREATE TABLE identity_access.employee_lifecycle_audit_log (
     )),
     from_status VARCHAR(32),
     to_status VARCHAR(32) NOT NULL,
-    actor_employee_id UUID REFERENCES identity_access.employees(id) ON DELETE SET NULL,
+    actor_employee_id UUID REFERENCES identity_access.employees(id) ON DELETE RESTRICT,
     actor_type VARCHAR(32) NOT NULL CHECK (actor_type IN ('EMPLOYEE', 'SYSTEM_BOOTSTRAP', 'RECOVERY_WORKER')),
     reason VARCHAR(256),
     correlation_id UUID,
@@ -457,6 +457,7 @@ CREATE INDEX idx_garage_customer_active
      3. Administrative mutations (`ACT-IDN-002`, `003`, `012`, `013`, `014`) acquire `'emp-authz:{employee_id}'` for **both** `caller_id` and `target_id` in canonical UUID ascending order (once when `caller_id == target_id`), followed by deterministic `SELECT ... FOR UPDATE` row locks on target `employees` and active role rows, and revalidate caller `ACTIVE` status/authorization and target eligibility before mutating. (`ACT-IDN-008` TX 2 acquires `'emp-authz:{caller_id}'` and `(iss, sub)` advisory lock to revalidate caller authorization after Keycloak Admin API creation.)
      4. Never hold database transactions or row locks open across external REST calls (`store-management` or Keycloak Admin API); perform external calls outside the DB TX and revalidate authorization inside the final local mutation TX.
    - Terminal `employee_provisioning_attempts` rows are retained for **90 days** (`expires_at`), with `Idempotency-Key` replay guaranteed across the active + 24-hour idempotency window. Passwords and invitation tokens are **never** stored.
+   - **Lifecycle audit retention and access** ([ADR 002](../../../../decisions/002-employee-lifecycle-audit-integrity.md)). The application runtime role may read and append audit events. The audit subject and any recorded employee actor are retained while referenced. Events may have a null actor, and existing attribution is preserved. Audit records have no automatic purge in this design.
 3. **Worker Concurrency & Lifecycle Reconciliation (`EmployeeProvisioningRecoveryJob`, `EmployeeLifecycleSyncJob`, `StoreSwitchRecoveryJob`)**:
    - All background workers claim pending rows via `SKIP LOCKED` + conditional `UPDATE` setting `worker_owner`, `lease_expires_at = clock_timestamp() + INTERVAL '30 seconds'`, and incrementing `attempt_version` / `task_version`. Stale workers fail 0-row CAS guards.
    - `employee_lifecycle_sync_tasks` records `operation_id`, `expected_lifecycle_version`, and `intended_keycloak_enabled`. Newer lifecycle transitions mark older `PENDING` tasks `SUPERSEDED`; after any Keycloak HTTP call, workers re-read `employees.lifecycle_version` and mark stale tasks `SUPERSEDED` + enqueue reconciliation if a newer transition occurred mid-flight. *(Local PostgreSQL invariants are ACID-guaranteed; Keycloak convergence is eventually consistent and self-reconciling.)*
