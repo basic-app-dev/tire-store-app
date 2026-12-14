@@ -402,12 +402,18 @@ class EmployeeLifecycleMigrationTests {
         void repeatProvisioningPreservesAuditDataOwnershipAndEffectivePrivileges() throws Exception {
             try (Connection runtime = runtimeConnection(); Connection migrator = migratorConnection()) {
                 UUID employee = insertEmployee(this, runtime);
+                UUID actor = insertEmployee(this, runtime);
                 insertAuditEvent(runtime, employee, "ACTIVATED", "RECOVERY_WORKER");
+                UUID event = insertAuditEvent(runtime, employee, "PROVISIONED", "EMPLOYEE", actor);
                 List<String> before = snapshotRows(this, runtime, List.of(AUDIT_LOG));
                 for (int run = 0; run < 2; run++) {
                     provisionDatabase();
                     assertHardenedPrivileges(this, runtime);
                     assertEquals(before, snapshotRows(this, runtime, List.of(AUDIT_LOG)));
+                    assertEquals(actor.toString(), queryString(runtime,
+                            "SELECT actor_employee_id::text FROM %s WHERE id = '%s'".formatted(AUDIT_LOG, event)));
+                    assertSqlState("23503", () -> update(runtime,
+                            "DELETE FROM identity_access.employees WHERE id = '%s'".formatted(actor)));
                     assertEquals(MIGRATOR_USER, queryString(migrator,
                             "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = '%s'::regclass".formatted(AUDIT_LOG)));
                     assertEquals(List.of(ADMIN_USER, ADMIN_USER), queryRows(migrator, """

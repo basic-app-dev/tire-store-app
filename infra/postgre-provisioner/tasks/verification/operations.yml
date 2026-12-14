@@ -622,6 +622,16 @@
       - "Runtime cannot execute migration schema DDL."
       - "Migration metadata integrity was preserved."
 
+- name: Verify configured extensions
+  ansible.builtin.import_tasks: extensions.yml
+  when: database.extensions | default([]) | length > 0
+
+- name: Verify Store Management spatial and exclusion operations
+  ansible.builtin.import_tasks: store-management.yml
+  vars:
+    spatial_verification_table: "verify_spatial_{{ verification_id }}"
+  when: service == 'store-management'
+
 # ============================================================
 # Final operation verification report
 # ============================================================
