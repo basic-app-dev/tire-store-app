@@ -3,24 +3,35 @@ package com.tirestore.storemanagement;
 import com.tirestore.storemanagementfixture.SchemaValidationProbe;
 import jakarta.persistence.EntityManagerFactory;
 import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.exception.FlywayValidateException;
 import org.hibernate.boot.MetadataSources;
 import org.hibernate.boot.registry.StandardServiceRegistryBuilder;
 import org.hibernate.tool.schema.spi.SchemaManagementException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Stream;
 
 import static com.tirestore.storemanagement.StoreManagementDatabase.ADMIN;
 import static com.tirestore.storemanagement.StoreManagementDatabase.DATABASE;
@@ -64,11 +75,14 @@ class StoreManagementApplicationTests {
     }
 
     @Test
-    void contextLoads() throws SQLException {
+    void jdbcClientUsesTheRuntimeDatasource() throws SQLException {
         assertTrue(application.isActive());
         try (var connection = application.getBean(DataSource.class).getConnection()) {
             assertEquals(RUNTIME + ":" + DATABASE, identity(connection));
         }
+        assertEquals(RUNTIME + ":" + DATABASE, application.getBean(JdbcClient.class)
+                .sql("SELECT current_user || ':' || current_database()")
+                .query(String.class).single());
     }
 
     @Test
@@ -253,6 +267,7 @@ class StoreManagementApplicationTests {
             var applied = List.of("1:" + MIGRATOR + ":true", "2:" + MIGRATOR + ":true");
             assertEquals(applied, history(admin));
             assertHistoryProtected(admin);
+            assertFailedMigrationRollsBack(admin);
 
             execute(runtime, """
                 INSERT INTO store_management.isolation_location (label, location, note)
@@ -260,13 +275,20 @@ class StoreManagementApplicationTests {
                 """);
             try {
                 var objects = objectIdentities(admin);
+                var before = historyRows(admin);
+                var sequence = one(admin, """
+                    SELECT last_value || ':' || is_called FROM store_management.isolation_location_id_seq
+                    """);
                 database.provisionStoreManagement();
                 assertEquals(objects, objectIdentities(admin));
                 assertEquals(provisionedExtensions, extensions(admin));
                 assertEquals("preserve this", one(runtime, """
                     SELECT note FROM store_management.isolation_location WHERE label = 'reprovision-sentinel'
                     """));
-                assertEquals(applied, history(admin));
+                assertEquals(before, historyRows(admin));
+                assertEquals(sequence, one(admin, """
+                    SELECT last_value || ':' || is_called FROM store_management.isolation_location_id_seq
+                    """));
                 assertHistoryProtected(admin);
                 try (var freshRuntime = database.runtime(DATABASE)) {
                     assertRuntimeIsolation(freshRuntime);
@@ -276,6 +298,91 @@ class StoreManagementApplicationTests {
                 execute(runtime, "DELETE FROM store_management.isolation_location WHERE label = 'reprovision-sentinel'");
             }
         }
+    }
+
+    @Test
+    void rejectsAnEditedAppliedMigrationWithoutRewritingHistory(@TempDir Path directory) throws Exception {
+        var name = "V1__create_isolation_probes.sql";
+        try (var original = getClass().getResourceAsStream("/db/test-migration/initial/" + name)) {
+            assertNotNull(original);
+            var migration = new String(original.readAllBytes(), StandardCharsets.UTF_8);
+            Files.writeString(directory.resolve(name), migration + "\nSELECT 1;\n");
+        }
+        try (var admin = database.admin()) {
+            var before = historyRows(admin);
+            var failure = assertThrows(RuntimeException.class, () -> {
+                try (var ignored = database.startApplication(false, "filesystem:" + directory
+                        + ",classpath:db/test-migration/subsequent")) {
+                    fail("An edited applied migration must prevent startup");
+                }
+            });
+            assertTrue(causes(failure).anyMatch(cause -> cause instanceof FlywayValidateException
+                    && cause.getMessage().contains("checksum mismatch for migration version 1")), failure::toString);
+            assertEquals(before, historyRows(admin));
+        }
+    }
+
+    @ParameterizedTest(name = "rejects {0} before reconciling existing grants")
+    @MethodSource("unsupportedExistingStates")
+    void rejectsUnsupportedExistingDatabaseState(String reason, String arrange, String restore) throws Exception {
+        try (var admin = database.admin()) {
+            var before = historyRows(admin);
+            execute(admin, "GRANT TEMPORARY ON DATABASE store_management_db TO store_management_app");
+            execute(admin, arrange);
+            try {
+                var failure = assertThrows(IllegalStateException.class, database::provisionStoreManagement);
+                assertTrue(failure.getMessage().contains("requires DBA review"), failure::getMessage);
+                assertTrue(failure.getMessage().contains(reason), failure::getMessage);
+                assertEquals("true", one(admin, """
+                    SELECT has_database_privilege('store_management_app', 'store_management_db', 'TEMPORARY')::text
+                    """), "Database privilege reconciliation should not have run");
+            } finally {
+                execute(admin, restore);
+                execute(admin, "REVOKE TEMPORARY ON DATABASE store_management_db FROM store_management_app");
+            }
+            assertEquals(before, historyRows(admin));
+        }
+    }
+
+    private static Stream<Arguments> unsupportedExistingStates() {
+        return Stream.of(
+                Arguments.of("unsupported Flyway history placement",
+                        "ALTER TABLE " + HISTORY + " SET SCHEMA public",
+                        "ALTER TABLE public.flyway_schema_history SET SCHEMA flyway_metadata"),
+                Arguments.of("duplicate Flyway history",
+                        "CREATE TABLE store_management.flyway_schema_history (id int)",
+                        "DROP TABLE store_management.flyway_schema_history"),
+                Arguments.of("unexpected Flyway history owner",
+                        "ALTER TABLE " + HISTORY + " OWNER TO postgres",
+                        "ALTER TABLE " + HISTORY + " OWNER TO store_management_migrator"),
+                Arguments.of("unexpected owner postgres",
+                        "ALTER TABLE store_management.isolation_location OWNER TO postgres",
+                        "ALTER TABLE store_management.isolation_location OWNER TO store_management_migrator"),
+                Arguments.of("unexpected role membership",
+                        "GRANT pg_read_all_data TO store_management_app",
+                        "REVOKE pg_read_all_data FROM store_management_app"),
+                Arguments.of("unexpected column grant",
+                        "GRANT UPDATE (description) ON " + HISTORY + " TO store_management_app",
+                        "REVOKE UPDATE (description) ON " + HISTORY + " FROM store_management_app"));
+    }
+
+    private static void assertFailedMigrationRollsBack(Connection admin) throws SQLException {
+        var before = historyRows(admin);
+        var failure = assertThrows(RuntimeException.class, () -> {
+            try (var ignored = database.startApplication(false, SUBSEQUENT + ",classpath:db/test-migration/failure")) {
+                fail("A failing migration must prevent startup");
+            }
+        });
+        assertTrue(causes(failure).anyMatch(cause -> cause instanceof SQLException sql
+                && "22012".equals(sql.getSQLState())), failure::toString);
+        assertEquals(before, historyRows(admin));
+        assertEquals("true", one(admin, """
+            SELECT (to_regclass('store_management.isolation_failed_migration') IS NULL)::text
+            """));
+    }
+
+    private static Stream<Throwable> causes(Throwable failure) {
+        return Stream.iterate(failure, cause -> cause != null, Throwable::getCause);
     }
 
     @Test
@@ -294,6 +401,25 @@ class StoreManagementApplicationTests {
                 assertEquals(before, history(admin));
                 assertEquals("true", one(admin, "SELECT (to_regclass('store_management.isolation_pending') IS NULL)::text"));
             }
+        }
+    }
+
+    @Test
+    void packagedProdIsHealthyAndLeavesExternalPendingMigrationUnapplied(@TempDir Path directory) throws Exception {
+        var migration = "V3__create_production_skip_probe.sql";
+        try (var fixture = getClass().getResourceAsStream("/db/test-migration/pending/" + migration)) {
+            assertNotNull(fixture);
+            Files.copy(fixture, directory.resolve(migration));
+        }
+        try (var admin = database.admin()) {
+            var before = historyRows(admin);
+            var health = JsonMapper.builder().build().readTree(database.packagedProductionHealth(directory));
+            assertEquals("UP", health.path("status").asString(), health::toString);
+            var datasourceHealth = health.path("components").path("db");
+            assertEquals("UP", datasourceHealth.path("status").asString(), health::toString);
+            assertEquals("PostgreSQL", datasourceHealth.path("details").path("database").asString(), health::toString);
+            assertEquals(before, historyRows(admin));
+            assertEquals("true", one(admin, "SELECT (to_regclass('store_management.isolation_pending') IS NULL)::text"));
         }
     }
 
@@ -378,6 +504,10 @@ class StoreManagementApplicationTests {
     private static List<String> history(Connection admin) throws SQLException {
         return strings(admin, "SELECT version || ':' || installed_by || ':' || success::text FROM "
                 + HISTORY + " ORDER BY installed_rank");
+    }
+
+    private static List<String> historyRows(Connection admin) throws SQLException {
+        return strings(admin, "SELECT row_to_json(h)::text FROM " + HISTORY + " h ORDER BY installed_rank");
     }
 
     private static void insertHold(Connection connection, long bay, String start, String end) throws SQLException {

@@ -34,6 +34,12 @@
     - database.extensions | default([]) | length > 0
     - extension_database.rowcount > 0
 
+- name: Validate existing extension database state before changing service privileges
+  ansible.builtin.import_tasks: existing-extension-database.yml
+  when:
+    - database.extensions | default([]) | length > 0
+    - extension_database.rowcount > 0
+
 - name: Create service PostgreSQL roles
   community.postgresql.postgresql_user:
     login_host: "{{ postgres_host }}"

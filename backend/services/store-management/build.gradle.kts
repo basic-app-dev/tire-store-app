@@ -35,3 +35,11 @@ dependencies {
 tasks.withType<Test> {
 	useJUnitPlatform()
 }
+
+val packagedApplication = tasks.bootJar.flatMap { it.archiveFile }
+tasks.test {
+	inputs.file(packagedApplication)
+	doFirst {
+		systemProperty("store-management.test.boot-jar", packagedApplication.get().asFile.absolutePath)
+	}
+}

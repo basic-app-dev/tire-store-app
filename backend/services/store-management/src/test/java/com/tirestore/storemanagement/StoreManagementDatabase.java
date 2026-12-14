@@ -8,7 +8,12 @@ import org.springframework.core.env.StandardEnvironment;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
+import java.io.File;
 import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -22,6 +27,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.jar.JarFile;
+import java.util.regex.Pattern;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 final class StoreManagementDatabase {
     static final String DATABASE = "store_management_db";
@@ -158,6 +168,59 @@ final class StoreManagementDatabase {
                 .profiles(production ? "prod" : "local")
                 .web(production ? WebApplicationType.SERVLET : WebApplicationType.NONE)
                 .run();
+    }
+
+    String packagedProductionHealth(Path directory) throws Exception {
+        var jar = Path.of(System.getProperty("store-management.test.boot-jar"));
+        try (var archive = new JarFile(jar.toFile())) {
+            assertNotNull(archive.getJarEntry("BOOT-INF/classes/application-prod.yml"));
+            assertFalse(archive.stream().map(entry -> entry.getName()).anyMatch(name ->
+                    name.contains("/test-migration/") || name.contains("/storemanagementfixture/")
+                            || name.endsWith("/StoreManagementApplicationTests.class")
+                            || name.endsWith("/StoreManagementDatabase.class")), "Test fixtures leaked into the boot JAR");
+        }
+
+        var javaCommand = File.separatorChar == '\\' ? "java.exe" : "java";
+        var java = Path.of(System.getProperty("java.home"), "bin", javaCommand);
+        var log = directory.resolve("production.log");
+        var builder = new ProcessBuilder(java.toString(), "-jar", jar.toString(), "--spring.profiles.active=prod",
+                "--spring.config.location=classpath:/", "--spring.flyway.locations=filesystem:" + directory,
+                "--server.address=127.0.0.1", "--server.port=0", "--management.endpoint.health.show-details=always")
+                .directory(directory.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
+        var environment = builder.environment();
+        environment.keySet().removeIf(key -> {
+            String name = key.toUpperCase(Locale.ROOT);
+            return name.startsWith("SPRING_") || name.startsWith("STORE_MANAGEMENT_")
+                    || name.equals("JAVA_TOOL_OPTIONS") || name.equals("JDK_JAVA_OPTIONS") || name.equals("_JAVA_OPTIONS");
+        });
+        environment.put("STORE_MANAGEMENT_DB_URL", jdbcUrl(DATABASE));
+        environment.put("STORE_MANAGEMENT_DB_USERNAME", RUNTIME);
+        environment.put(RUNTIME_PASSWORD_KEY, runtimePassword);
+
+        var process = builder.start();
+        try (var http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build()) {
+            var port = Pattern.compile("Tomcat started on port ([0-9]+)");
+            var deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+            while (process.isAlive() && System.nanoTime() < deadline) {
+                var startup = port.matcher(Files.readString(log));
+                if (startup.find()) {
+                    var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + startup.group(1) + "/actuator/health"))
+                            .timeout(Duration.ofSeconds(5)).build();
+                    var response = http.send(request, HttpResponse.BodyHandlers.ofString());
+                    if (response.statusCode() == 200) {
+                        return response.body();
+                    }
+                }
+                Thread.sleep(250);
+            }
+            throw new IllegalStateException("Packaged production startup did not become healthy\n" + Files.readString(log));
+        } finally {
+            process.destroy();
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                process.waitFor(10, TimeUnit.SECONDS);
+            }
+        }
     }
 
     Connection admin() throws SQLException {
