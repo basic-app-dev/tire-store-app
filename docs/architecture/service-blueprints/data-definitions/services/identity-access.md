@@ -333,7 +333,7 @@ CREATE TABLE identity_access.employee_lifecycle_audit_log (
     )),
     from_status VARCHAR(32),
     to_status VARCHAR(32) NOT NULL,
-    actor_employee_id UUID REFERENCES identity_access.employees(id) ON DELETE SET NULL,
+    actor_employee_id UUID REFERENCES identity_access.employees(id) ON DELETE RESTRICT,
     actor_type VARCHAR(32) NOT NULL CHECK (actor_type IN ('EMPLOYEE', 'SYSTEM_BOOTSTRAP', 'RECOVERY_WORKER')),
     reason VARCHAR(256),
     correlation_id UUID,
@@ -342,7 +342,7 @@ CREATE TABLE identity_access.employee_lifecycle_audit_log (
 
 CREATE INDEX idx_emp_audit_employee ON identity_access.employee_lifecycle_audit_log (employee_id, created_at DESC);
 
--- 6. Durable Preferred-Store Switch Attempts (P11-DEC-04)
+-- 6. Durable Preferred-Store Switch Attempts (P11-DEC-04, P11-DEC-20, P11-DEC-21)
 CREATE TABLE identity_access.preferred_store_switch_attempts (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     customer_id UUID NOT NULL REFERENCES identity_access.customers(id) ON DELETE CASCADE,
@@ -358,10 +358,14 @@ CREATE TABLE identity_access.preferred_store_switch_attempts (
         'PENDING',
         'CART_RESET_CONFIRMED',
         'PREFERRED_STORE_UPDATED',
+        'RECONCILING_ABORT',
         'COMPLETED',
         'REJECTED',
         'FAILED'
     )),
+    reconciled_store_id UUID,
+    cart_reset_applied_at TIMESTAMPTZ,
+    fence_released_at TIMESTAMPTZ,
     failure_reason VARCHAR(128),
     worker_owner VARCHAR(128),
     lease_expires_at TIMESTAMPTZ,
@@ -374,11 +378,11 @@ CREATE TABLE identity_access.preferred_store_switch_attempts (
 
 CREATE UNIQUE INDEX uq_active_store_switch_customer
     ON identity_access.preferred_store_switch_attempts (customer_id)
-    WHERE status IN ('PENDING', 'CART_RESET_CONFIRMED', 'PREFERRED_STORE_UPDATED');
+    WHERE status IN ('PENDING', 'CART_RESET_CONFIRMED', 'PREFERRED_STORE_UPDATED', 'RECONCILING_ABORT');
 
 CREATE INDEX idx_store_switch_recovery_poll
     ON identity_access.preferred_store_switch_attempts (status, lease_expires_at, expires_at)
-    WHERE status IN ('PENDING', 'CART_RESET_CONFIRMED', 'PREFERRED_STORE_UPDATED');
+    WHERE status IN ('PENDING', 'CART_RESET_CONFIRMED', 'PREFERRED_STORE_UPDATED', 'RECONCILING_ABORT');
 
 -- 7. Store-Scoped Employee Role Assignments (References application-owned employees.id)
 CREATE TABLE identity_access.store_role_assignments (
@@ -444,6 +448,7 @@ CREATE INDEX idx_garage_customer_active
 1. **OIDC `(identity_issuer, identity_subject)` Identity Mapping & Exclusivity (`P11-DEC-01`, `P11-DEC-05`)**:
    - `customers.id` and `employees.id` are application-owned UUIDs (`DEFAULT gen_random_uuid()`). OIDC `sub` is treated as opaque `TEXT NOT NULL`. No automatic email-based linking and no shared profile/registry table.
    - All customer (`ACT-IDN-001`) and employee (`ACT-IDN-008`, bootstrap) creation paths acquire `pg_advisory_xact_lock(hashtextextended(octet_length(identity_issuer)::text || ':' || identity_issuer || ':' || octet_length(identity_subject)::text || ':' || identity_subject, 0))` **before** checking either table in `READ COMMITTED`, ensuring visibility of all previously committed creations.
+   - **Customer Profile Ownership & Sync (`P11-DEC-23`)**: `ACT-IDN-001` initializes `first_name`, `last_name`, and verified `email`; subsequent `ACT-IDN-001` syncs never overwrite `first_name`, `last_name`, or `phone_number`, and never allow older JWT claims (`iat`) to overwrite newer verified `email`. `ACT-IDN-017` (`PATCH /api/v1/identity/customers/me`) mutates only `first_name`, `last_name`, `phone_number`, and `updated_at` under row-level locking.
 2. **Employee Lifecycle, Serialization & Authorization Freshness (`P11-DEC-08`, `P11-DEC-09`, `P11-DEC-10`, `SEC-05`)**:
    - `employees.account_status` (`PENDING_INVITATION` | `ACTIVE` | `INACTIVE`) + monotonic `lifecycle_version` replaces `is_active`. Only `ACTIVE` employees pass `ACT-IDN-004` and protected employee endpoints; `INACTIVE` and `PENDING_INVITATION` fail closed even if an unexpired Keycloak JWT is presented.
    - **Deterministic Advisory-Lock Ordering (`P11-DEC-18`)**:
@@ -452,6 +457,7 @@ CREATE INDEX idx_garage_customer_active
      3. Administrative mutations (`ACT-IDN-002`, `003`, `012`, `013`, `014`) acquire `'emp-authz:{employee_id}'` for **both** `caller_id` and `target_id` in canonical UUID ascending order (once when `caller_id == target_id`), followed by deterministic `SELECT ... FOR UPDATE` row locks on target `employees` and active role rows, and revalidate caller `ACTIVE` status/authorization and target eligibility before mutating. (`ACT-IDN-008` TX 2 acquires `'emp-authz:{caller_id}'` and `(iss, sub)` advisory lock to revalidate caller authorization after Keycloak Admin API creation.)
      4. Never hold database transactions or row locks open across external REST calls (`store-management` or Keycloak Admin API); perform external calls outside the DB TX and revalidate authorization inside the final local mutation TX.
    - Terminal `employee_provisioning_attempts` rows are retained for **90 days** (`expires_at`), with `Idempotency-Key` replay guaranteed across the active + 24-hour idempotency window. Passwords and invitation tokens are **never** stored.
+   - **Lifecycle audit retention and access** ([ADR 002](../../../../decisions/002-employee-lifecycle-audit-integrity.md)). The application runtime role may read and append audit events. The audit subject and any recorded employee actor are retained while referenced. Events may have a null actor, and existing attribution is preserved. Audit records have no automatic purge in this design.
 3. **Worker Concurrency & Lifecycle Reconciliation (`EmployeeProvisioningRecoveryJob`, `EmployeeLifecycleSyncJob`, `StoreSwitchRecoveryJob`)**:
    - All background workers claim pending rows via `SKIP LOCKED` + conditional `UPDATE` setting `worker_owner`, `lease_expires_at = clock_timestamp() + INTERVAL '30 seconds'`, and incrementing `attempt_version` / `task_version`. Stale workers fail 0-row CAS guards.
    - `employee_lifecycle_sync_tasks` records `operation_id`, `expected_lifecycle_version`, and `intended_keycloak_enabled`. Newer lifecycle transitions mark older `PENDING` tasks `SUPERSEDED`; after any Keycloak HTTP call, workers re-read `employees.lifecycle_version` and mark stale tasks `SUPERSEDED` + enqueue reconciliation if a newer transition occurred mid-flight. *(Local PostgreSQL invariants are ACID-guaranteed; Keycloak convergence is eventually consistent and self-reconciling.)*

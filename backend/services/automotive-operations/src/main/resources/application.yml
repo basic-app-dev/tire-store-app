@@ -2,6 +2,55 @@ spring:
   application:
     name: automotive-operations
 
+  datasource:
+    url: ${AUTOMOTIVE_OPERATIONS_DB_URL}
+    username: ${AUTOMOTIVE_OPERATIONS_DB_USERNAME}
+    password: ${AUTOMOTIVE_OPERATIONS_APP_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+
+    hikari:
+      pool-name: automotive-operations-pool
+      connection-init-sql: SET search_path TO automotive_operations, pg_catalog
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 30000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        default_schema: automotive_operations
+
+  sql:
+    init:
+      mode: never
+
+  flyway:
+    enabled: true
+
+    url: ${AUTOMOTIVE_OPERATIONS_DB_URL}
+    user: ${AUTOMOTIVE_OPERATIONS_MIGRATOR_USERNAME}
+    password: ${AUTOMOTIVE_OPERATIONS_MIGRATOR_PASSWORD}
+
+    locations: classpath:db/migration
+
+    default-schema: flyway_metadata
+    schemas:
+      - flyway_metadata
+      - automotive_operations
+
+    table: flyway_schema_history
+    create-schemas: false
+
+    validate-on-migrate: true
+    clean-disabled: true
+    baseline-on-migrate: false
+    out-of-order: false
+
 server:
   port: 8091
 

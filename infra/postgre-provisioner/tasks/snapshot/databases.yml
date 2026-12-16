@@ -1,0 +1,53 @@
+---
+- name: Inspect PostgreSQL databases
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      SELECT
+        d.oid AS database_oid,
+        d.datname AS database_name,
+        pg_get_userbyid(d.datdba) AS owner,
+        pg_encoding_to_char(d.encoding) AS encoding,
+        d.datcollate AS collation,
+        d.datctype AS character_type,
+        d.datistemplate AS is_template,
+        d.datallowconn AS allows_connections,
+        d.datconnlimit AS connection_limit,
+        pg_database_size(d.oid) AS size_bytes,
+        pg_size_pretty(
+          pg_database_size(d.oid)
+        ) AS size_pretty,
+        t.spcname AS tablespace,
+        d.datacl::text AS acl
+      FROM pg_catalog.pg_database d
+      JOIN pg_catalog.pg_tablespace t
+        ON t.oid = d.dattablespace
+      ORDER BY d.datname;
+  register: databases_query
+  changed_when: false
+  no_log: true
+
+- name: Store PostgreSQL database metadata
+  ansible.builtin.set_fact:
+    snapshot_databases: "{{ databases_query.query_result }}"
+
+- name: Identify databases available for inspection
+  ansible.builtin.set_fact:
+    snapshot_connectable_databases: >-
+      {{
+        snapshot_databases
+        | selectattr('allows_connections', 'equalto', true)
+        | map(attribute='database_name')
+        | list
+      }}
+
+- name: Report PostgreSQL database inspection
+  ansible.builtin.debug:
+    msg:
+      - "Discovered databases: {{ snapshot_databases | length }}"
+      - "Connectable databases: {{ snapshot_connectable_databases | length }}"
+      - "Databases to inspect: {{ snapshot_connectable_databases }}"

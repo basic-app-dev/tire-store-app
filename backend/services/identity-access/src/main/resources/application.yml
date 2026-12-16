@@ -2,6 +2,55 @@ spring:
   application:
     name: identity-access
 
+  datasource:
+    url: ${IDENTITY_ACCESS_DB_URL}
+    username: ${IDENTITY_ACCESS_DB_USERNAME}
+    password: ${IDENTITY_ACCESS_APP_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+
+    hikari:
+      pool-name: identity-access-pool
+      connection-init-sql: SET search_path TO identity_access, pg_catalog
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 30000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        default_schema: identity_access
+
+  sql:
+    init:
+      mode: never
+
+  flyway:
+    enabled: true
+
+    url: ${IDENTITY_ACCESS_DB_URL}
+    user: ${IDENTITY_ACCESS_MIGRATOR_USERNAME}
+    password: ${IDENTITY_ACCESS_MIGRATOR_PASSWORD}
+
+    locations: classpath:db/migration
+
+    default-schema: flyway_metadata
+    schemas:
+      - flyway_metadata
+      - identity_access
+
+    table: flyway_schema_history
+    create-schemas: false
+
+    validate-on-migrate: true
+    clean-disabled: true
+    baseline-on-migrate: false
+    out-of-order: false
+
 server:
   port: 8096
 

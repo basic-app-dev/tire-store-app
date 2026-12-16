@@ -1,0 +1,2983 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<title>PostgreSQL Infrastructure Explorer</title>
+
+<style>
+    :root {
+        color-scheme: dark;
+
+        --bg: #0b1120;
+        --panel: #111c2e;
+        --surface: #1e293b;
+        --border: #334155;
+
+        --text: #e2e8f0;
+        --muted: #94a3b8;
+
+        --blue: #60a5fa;
+        --green: #4ade80;
+        --red: #f87171;
+        --yellow: #fbbf24;
+        --purple: #c084fc;
+    }
+
+    * {
+        box-sizing: border-box;
+    }
+
+    html {
+        scroll-behavior: smooth;
+    }
+
+    body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: system-ui, sans-serif;
+        line-height: 1.5;
+    }
+
+    main {
+        max-width: 1600px;
+        margin: auto;
+        padding: 32px;
+    }
+
+    h1 {
+        font-size: 28px;
+        margin: 0;
+    }
+
+    h2 {
+        font-size: 20px;
+        margin-top: 0;
+    }
+
+    h3 {
+        font-size: 16px;
+        margin-top: 24px;
+    }
+
+    a {
+        color: var(--blue);
+    }
+
+    .muted {
+        color: var(--muted);
+        font-size: 13px;
+    }
+
+    .panel {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 24px;
+        margin: 24px 0;
+    }
+
+    .metrics {
+        display: grid;
+        grid-template-columns:
+            repeat(auto-fit, minmax(160px, 1fr));
+        gap: 14px;
+        margin: 24px 0;
+    }
+
+    .metric {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 18px;
+    }
+
+    .metric strong {
+        display: block;
+        font-size: 28px;
+        margin-top: 6px;
+    }
+
+    nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 18px;
+        margin-top: 24px;
+        padding-bottom: 18px;
+        border-bottom: 1px solid var(--border);
+    }
+
+    nav a {
+        color: var(--blue);
+        text-decoration: none;
+        font-size: 14px;
+    }
+
+    nav a:hover {
+        text-decoration: underline;
+    }
+
+    /* Infrastructure topology */
+
+    .topology {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        padding: 24px 0;
+    }
+
+.server {
+    background: #172e50;
+    border: 1px solid var(--blue);
+    border-radius: 10px;
+    padding: 22px 32px;
+    text-align: center;
+    min-width: 260px;
+}
+
+.server strong {
+    font-size: 18px;
+}
+
+.connector {
+    width: 2px;
+    height: 36px;
+    background: var(--border);
+}
+
+.database-grid {
+    display: grid;
+    grid-template-columns:
+        repeat(var(--database-count), minmax(220px, 1fr));
+    gap: 20px;
+    width: 100%;
+    border-top: 1px solid var(--border);
+    padding-top: 28px;
+}
+
+.topology-scroll {
+    width: 100%;
+    overflow-x: auto;
+    padding-bottom: 12px;
+}
+
+.database-branch {
+    position: relative;
+    min-width: 0;
+}
+
+.database-branch::before {
+    content: "";
+    position: absolute;
+    width: 1px;
+    height: 28px;
+    background: var(--border);
+    top: -28px;
+    left: 50%;
+}
+
+.database-node {
+    display: block;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 20px 14px;
+    text-align: center;
+    color: var(--text);
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+
+.database-node strong {
+    font-size: 18px;
+}
+
+.database-node:hover {
+    border-color: var(--blue);
+}
+
+.role-node {
+    margin-top: 10px;
+    padding: 12px;
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    text-align: center;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+
+.role-node .connection-status {
+    color: var(--green);
+    font-size: 12px;
+    font-weight: 500;
+}
+
+.role-node .role-name {
+    margin-top: 3px;
+    color: var(--text);
+}
+
+    .server {
+        background: #172e50;
+        border: 1px solid var(--blue);
+        border-radius: 12px;
+        padding: 22px 36px;
+        text-align: center;
+    }
+
+    .server strong {
+        font-size: 18px;
+    }
+
+    .connector {
+        width: 2px;
+        height: 36px;
+        background: var(--border);
+    }
+
+    .database-grid {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 20px;
+        width: 100%;
+        border-top: 1px solid var(--border);
+        padding-top: 26px;
+    }
+
+    .database-branch {
+        flex: 1 1 240px;
+        max-width: 360px;
+        position: relative;
+    }
+
+    .database-branch::before {
+        content: "";
+        position: absolute;
+        width: 1px;
+        height: 26px;
+        background: var(--border);
+        top: -26px;
+        left: 50%;
+    }
+
+    .database-node {
+        display: block;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 18px;
+        text-align: center;
+        color: var(--text);
+        text-decoration: none;
+        overflow-wrap: anywhere;
+    }
+
+    .database-node:hover {
+        border-color: var(--blue);
+    }
+
+    .service-node {
+        border-color: #166534;
+    }
+
+    .system-node {
+        border-color: var(--border);
+    }
+
+    .role-node {
+        margin-top: 10px;
+        padding: 12px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        text-align: center;
+        font-size: 12px;
+        overflow-wrap: anywhere;
+    }
+
+    .migrator-node {
+        background: #172e50;
+        border-color: #2563eb;
+    }
+
+    .runtime-node {
+        background: #15332b;
+        border-color: #15803d;
+    }
+
+    .schema-node {
+        margin-top: 10px;
+        padding: 10px;
+        border: 1px solid #6b21a8;
+        background: #251936;
+        border-radius: 8px;
+        text-align: center;
+        font-size: 12px;
+        overflow-wrap: anywhere;
+    }
+
+    /* Status colors */
+
+    .yes {
+        color: var(--green);
+    }
+
+    .no {
+        color: var(--red);
+    }
+
+    .warning {
+        color: var(--yellow);
+    }
+
+    .name {
+        color: var(--blue);
+    }
+
+    .tag {
+        display: inline-block;
+        padding: 2px 8px;
+        margin-left: 5px;
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        font-size: 11px;
+        color: var(--muted);
+    }
+
+    /* Expandable explorer */
+
+    details {
+        margin: 8px 0;
+    }
+
+    summary {
+        cursor: pointer;
+        padding: 12px;
+        border-radius: 6px;
+        font-weight: 500;
+        overflow-wrap: anywhere;
+    }
+
+    summary:hover {
+        background: var(--surface);
+    }
+
+    .children {
+        margin-left: 16px;
+        padding-left: 18px;
+        border-left: 1px solid var(--border);
+    }
+
+    /* Tables */
+
+    .table-wrapper {
+        overflow-x: auto;
+    }
+
+    table {
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 13px;
+        margin: 12px 0;
+    }
+
+    th,
+    td {
+        padding: 11px;
+        text-align: left;
+        border-bottom: 1px solid var(--border);
+        overflow-wrap: anywhere;
+    }
+
+    th {
+        color: var(--muted);
+        font-weight: 600;
+    }
+
+    tbody tr:hover {
+        background: rgba(148, 163, 184, 0.04);
+    }
+
+    /* Role comparison */
+
+    .role-comparison {
+        margin: 24px 0;
+        padding: 22px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+    }
+
+    .role-comparison h3 {
+        color: var(--blue);
+    }
+
+    .role-comparison > h3:first-child {
+        margin-top: 0;
+    }
+
+    .role-cards {
+        display: grid;
+        grid-template-columns:
+            repeat(auto-fit, minmax(220px, 1fr));
+        gap: 16px;
+        margin: 20px 0;
+    }
+
+    .role-card {
+        padding: 20px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        overflow-wrap: anywhere;
+    }
+
+    .role-card strong {
+        display: block;
+        font-size: 18px;
+        margin-bottom: 8px;
+    }
+
+    .role-card.migrator {
+        background: #172e50;
+        border-color: #2563eb;
+    }
+
+    .role-card.runtime {
+        background: #15332b;
+        border-color: #15803d;
+    }
+
+    .permission-section {
+        background: var(--surface);
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+    }
+
+    .permission-table td:not(:first-child),
+    .permission-table th:not(:first-child) {
+        text-align: center;
+    }
+
+    .permission-allowed {
+        color: var(--green);
+        font-weight: 600;
+    }
+
+    .permission-denied {
+        color: var(--red);
+        font-weight: 600;
+    }
+
+    .permission-unknown {
+        color: var(--muted);
+        font-weight: 600;
+    }
+
+    .notice {
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px;
+        margin: 14px 0;
+        font-size: 13px;
+    }
+
+    .notice-warning {
+        border-color: #854d0e;
+        background: rgba(251, 191, 36, 0.05);
+        color: var(--yellow);
+    }
+
+    .notice-danger {
+        border-color: #991b1b;
+        background: rgba(248, 113, 113, 0.05);
+        color: var(--red);
+    }
+
+    .notice-success {
+        border-color: #166534;
+        background: rgba(74, 222, 128, 0.05);
+        color: var(--green);
+    }
+
+    footer {
+        color: var(--muted);
+        text-align: center;
+        font-size: 12px;
+        padding: 24px 0;
+    }
+
+    @media (max-width: 700px) {
+        main {
+            padding: 12px;
+        }
+
+        .panel {
+            padding: 14px;
+        }
+
+        .children {
+            margin-left: 5px;
+            padding-left: 8px;
+        }
+
+        .role-comparison {
+            padding: 12px;
+        }
+    }
+</style>
+</head>
+
+<body>
+<main>
+
+{% set s = snapshot_document %}
+
+{% set system_database_names = [
+    'postgres',
+    'template0',
+    'template1'
+] %}
+
+{% set service_databases = (
+    s.databases
+    | rejectattr(
+        'database_name',
+        'in',
+        system_database_names
+    )
+    | rejectattr('is_template')
+    | list
+) %}
+
+{% set system_databases = (
+    s.databases
+    | selectattr(
+        'database_name',
+        'in',
+        system_database_names
+    )
+    | list
+) %}
+
+{% set valid_relations = (
+    s.objects.relations
+    | select('mapping')
+    | reject('equalto', {})
+    | list
+) %}
+
+{% set valid_tables = (
+    valid_relations
+    | selectattr(
+        'object_type',
+        'in',
+        ['table', 'partitioned_table']
+    )
+    | list
+) %}
+
+{% set valid_sequences = (
+    valid_relations
+    | selectattr(
+        'object_type',
+        'equalto',
+        'sequence'
+    )
+    | list
+) %}
+
+<!-- ===================================================== -->
+<!-- JINJA MACROS                                          -->
+<!-- ===================================================== -->
+
+{% macro display(value) %}
+
+    {% if value is sameas true %}
+        <span class="yes">YES</span>
+
+    {% elif value is sameas false %}
+        <span class="no">NO</span>
+
+    {% elif value is none or value is undefined %}
+        <span class="muted">NULL</span>
+
+    {% else %}
+        {{ value | string | e }}
+
+    {% endif %}
+
+{% endmacro %}
+
+
+{% macro permission(value) %}
+
+    {% if value is sameas true %}
+        <span class="permission-allowed">
+            ✓ ALLOWED
+        </span>
+
+    {% elif value is sameas false %}
+        <span class="permission-denied">
+            ✕ DENIED
+        </span>
+
+    {% else %}
+        <span class="permission-unknown">
+            — UNKNOWN
+        </span>
+
+    {% endif %}
+
+{% endmacro %}
+
+
+{% macro permission_row(label, migrator, runtime) %}
+
+<tr>
+    <td>{{ label | e }}</td>
+    <td>{{ permission(migrator) }}</td>
+    <td>{{ permission(runtime) }}</td>
+</tr>
+
+{% endmacro %}
+
+
+{% macro properties(record) %}
+
+<div class="table-wrapper">
+
+    <table>
+        <tbody>
+
+        {% for key, value in record.items() %}
+
+            <tr>
+                <th>
+                    {{ key | replace('_', ' ') | e }}
+                </th>
+
+                <td>
+                    {{ display(value) }}
+                </td>
+            </tr>
+
+        {% endfor %}
+
+        </tbody>
+    </table>
+
+</div>
+
+{% endmacro %}
+
+
+{% macro records_table(records) %}
+
+{% set rows = (
+    records
+    | select('mapping')
+    | reject('equalto', {})
+    | list
+) %}
+
+{% if rows %}
+
+<div class="table-wrapper">
+
+    <table>
+
+        <thead>
+            <tr>
+
+            {% for key in rows[0].keys() %}
+
+                <th>
+                    {{ key | replace('_', ' ') | e }}
+                </th>
+
+            {% endfor %}
+
+            </tr>
+        </thead>
+
+        <tbody>
+
+        {% for record in rows %}
+
+            <tr>
+
+            {% for key in rows[0].keys() %}
+
+                <td>
+                    {{ display(record.get(key)) }}
+                </td>
+
+            {% endfor %}
+
+            </tr>
+
+        {% endfor %}
+
+        </tbody>
+
+    </table>
+
+</div>
+
+{% else %}
+
+<p class="muted">
+    No records collected.
+</p>
+
+{% endif %}
+
+{% endmacro %}
+
+
+<!-- ===================================================== -->
+<!-- HEADER                                                -->
+<!-- ===================================================== -->
+
+<header>
+
+    <h1>PostgreSQL Infrastructure Explorer</h1>
+
+    <p class="muted">
+        Snapshot: {{ s.metadata.snapshot_id | e }}
+        · Stage: {{ s.metadata.stage | e }}
+        · Captured: {{ s.metadata.captured_at | e }}
+    </p>
+
+    <nav>
+        <a href="#topology">Topology</a>
+        <a href="#infrastructure">Database Explorer</a>
+        <a href="#role-comparison">Role Comparison</a>
+        <a href="#access">Access Matrix</a>
+        <a href="#roles">Instance Roles</a>
+        <a href="#instance">Instance Configuration</a>
+        <a href="#scope">Inspection Scope</a>
+    </nav>
+
+</header>
+
+
+<!-- ===================================================== -->
+<!-- SUMMARY METRICS                                       -->
+<!-- ===================================================== -->
+
+<section class="metrics">
+
+    <div class="metric">
+        <span class="muted">Total databases</span>
+        <strong>{{ s.databases | length }}</strong>
+    </div>
+
+    <div class="metric">
+        <span class="muted">Non-system databases</span>
+        <strong class="yes">
+            {{ service_databases | length }}
+        </strong>
+    </div>
+
+    <div class="metric">
+        <span class="muted">Admin & template databases</span>
+        <strong>
+            {{ system_databases | length }}
+        </strong>
+    </div>
+
+    <div class="metric">
+        <span class="muted">Instance roles</span>
+        <strong>{{ s.roles | length }}</strong>
+    </div>
+
+    <div class="metric">
+        <span class="muted">Schemas</span>
+        <strong>{{ s.schemas | length }}</strong>
+    </div>
+
+    <div class="metric">
+        <span class="muted">Collected tables</span>
+        <strong>{{ valid_tables | length }}</strong>
+    </div>
+
+    <div class="metric">
+        <span class="muted">Collected sequences</span>
+        <strong>{{ valid_sequences | length }}</strong>
+    </div>
+
+    <div class="metric">
+        <span class="muted">Connectable databases</span>
+        <strong>
+            {{ s.inspection.inspected_databases | length }}
+        </strong>
+    </div>
+
+</section>
+
+
+
+<!-- ===================================================== -->
+<!-- INFRASTRUCTURE TOPOLOGY                               -->
+<!-- ===================================================== -->
+
+<section class="panel" id="topology">
+
+    <h2>Infrastructure Topology</h2>
+
+    <p class="muted">
+        Database nodes and non-system, non-superuser login
+        roles with effective CONNECT privileges.
+        Roles are instance-level entities, not database
+        children.
+    </p>
+
+    <div class="topology-scroll">
+
+        <div class="topology">
+
+            <!-- POSTGRESQL INSTANCE -->
+
+            <div class="server">
+
+                <strong>PostgreSQL Instance</strong>
+
+                <div class="muted">
+                    {{ s.instance.connection_host | e }}:
+                    {{ s.instance.connection_port }}
+                </div>
+
+                <div class="muted">
+                    {{ s.instance.server_version | e }}
+                </div>
+
+            </div>
+
+            <!-- INSTANCE CONNECTOR -->
+
+            <div class="connector"></div>
+
+            <!-- DATABASE BRANCHES -->
+
+            <div class="database-grid"
+                 style="
+                    --database-count:
+                        {{ s.databases | length }};
+
+                    min-width:
+                        {{ (s.databases | length) * 240 }}px;
+                 ">
+
+                {% for db in s.databases %}
+
+                    <div class="database-branch">
+
+                        <!-- DATABASE NODE -->
+
+                        <a class="database-node"
+                           href="#db-{{ db.database_oid }}">
+
+                            <strong>
+                                {{ db.database_name | e }}
+                            </strong>
+
+                            <div class="muted">
+                                {{ db.size_pretty | e }}
+                            </div>
+
+                            {% if db.allows_connections %}
+
+                                <span class="yes">
+                                    Connectable
+                                </span>
+
+                            {% else %}
+
+                                <span class="no">
+                                    Connections disabled
+                                </span>
+
+                            {% endif %}
+
+                        </a>
+
+                        <!-- AUTHORIZED LOGIN ROLES -->
+
+                        {% if db.allows_connections %}
+
+                            {% for role in s.roles
+                                if role.can_login
+                                and not role.is_system_role
+                                and not role.is_superuser %}
+
+                                {% set access = (
+                                    s.privileges.database_access
+                                    | selectattr(
+                                        'database_name',
+                                        'equalto',
+                                        db.database_name
+                                    )
+                                    | selectattr(
+                                        'role_name',
+                                        'equalto',
+                                        role.role_name
+                                    )
+                                    | selectattr(
+                                        'can_connect',
+                                        'equalto',
+                                        true
+                                    )
+                                    | list
+                                ) %}
+
+                                {% if access %}
+
+                                    <div class="role-node">
+
+                                        <div class="connection-status">
+                                            CONNECT
+                                        </div>
+
+                                        <div class="role-name">
+                                            {{ role.role_name | e }}
+                                        </div>
+
+                                    </div>
+
+                                {% endif %}
+
+                            {% endfor %}
+
+                        {% endif %}
+
+                    </div>
+
+                {% endfor %}
+
+            </div>
+
+        </div>
+
+    </div>
+
+</section>
+
+
+
+<!-- ===================================================== -->
+<!-- DATABASE EXPLORER MACRO                               -->
+<!-- ===================================================== -->
+
+{% macro database_details(db) %}
+
+<details id="db-{{ db.database_oid }}">
+
+    <summary>
+
+        <span class="name">
+            {{ db.database_name | e }}
+        </span>
+
+        <span class="tag">
+            {{ db.size_pretty | e }}
+        </span>
+
+        {% if db.is_template %}
+
+            <span class="tag">Template</span>
+
+        {% endif %}
+
+        {% if not db.allows_connections %}
+
+            <span class="tag">Not connectable</span>
+
+        {% endif %}
+
+    </summary>
+
+    <div class="children">
+
+        <details>
+
+            <summary>Database Properties</summary>
+
+            {{ properties(db) }}
+
+        </details>
+
+
+        <details>
+
+            <summary>Effective Database Privileges</summary>
+
+            {{ records_table(
+                s.privileges.database_access
+                | selectattr(
+                    'database_name',
+                    'equalto',
+                    db.database_name
+                )
+                | list
+            ) }}
+
+        </details>
+
+
+        <details>
+
+            <summary>Database Access Control List</summary>
+
+            {{ records_table(
+                s.privileges.database_acl
+                | selectattr(
+                    'database_name',
+                    'equalto',
+                    db.database_name
+                )
+                | list
+            ) }}
+
+        </details>
+
+
+        {% if not db.allows_connections %}
+
+            <p class="muted">
+                Internal objects were not inspected
+                because database connections are disabled.
+            </p>
+
+        {% else %}
+
+            <details>
+
+                <summary>Installed Extensions</summary>
+
+                {{ records_table(
+                    s.objects.extensions
+                    | select('mapping')
+                    | reject('equalto', {})
+                    | selectattr(
+                        'database_name',
+                        'equalto',
+                        db.database_name
+                    )
+                    | list
+                ) }}
+
+            </details>
+
+
+            <details open>
+
+                <summary>Application Schemas</summary>
+
+                <div class="children">
+
+                {% for schema in s.schemas
+                    | selectattr(
+                        'database_name',
+                        'equalto',
+                        db.database_name
+                    )
+                    | rejectattr('is_system_schema') %}
+
+                    <details>
+
+                        <summary>
+                            {{ schema.schema_name | e }}
+                        </summary>
+
+                        <div class="children">
+
+                            <details>
+
+                                <summary>Schema Properties</summary>
+
+                                {{ properties(schema) }}
+
+                            </details>
+
+
+                            {% for category, records
+                                in s.objects.items() %}
+
+                                {% set matching = (
+                                    records
+                                    | select('mapping')
+                                    | reject('equalto', {})
+                                    | selectattr(
+                                        'database_name',
+                                        'equalto',
+                                        db.database_name
+                                    )
+                                    | selectattr(
+                                        'schema_name',
+                                        'equalto',
+                                        schema.schema_name
+                                    )
+                                    | list
+                                ) %}
+
+                                <details>
+
+                                    <summary>
+
+                                        {{ category
+                                           | replace('_', ' ')
+                                           | title
+                                           | e }}
+
+                                        ({{ matching | length }})
+
+                                    </summary>
+
+                                    {{ records_table(matching) }}
+
+                                </details>
+
+                            {% endfor %}
+
+
+                            {% for category in [
+                                'schema_access',
+                                'schema_acl',
+                                'table_access',
+                                'sequence_access',
+                                'default_privileges'
+                            ] %}
+
+                                {% set matching = (
+                                    s.privileges[category]
+                                    | select('mapping')
+                                    | reject('equalto', {})
+                                    | selectattr(
+                                        'database_name',
+                                        'equalto',
+                                        db.database_name
+                                    )
+                                    | selectattr(
+                                        'schema_name',
+                                        'equalto',
+                                        schema.schema_name
+                                    )
+                                    | list
+                                ) %}
+
+                                <details>
+
+                                    <summary>
+
+                                        {{ category
+                                           | replace('_', ' ')
+                                           | title
+                                           | e }}
+
+                                        ({{ matching | length }})
+
+                                    </summary>
+
+                                    {{ records_table(matching) }}
+
+                                </details>
+
+                            {% endfor %}
+
+                        </div>
+
+                    </details>
+
+                {% else %}
+
+                    <p class="muted">
+                        No non-system schemas collected.
+                    </p>
+
+                {% endfor %}
+
+                </div>
+
+            </details>
+
+
+            <details>
+
+                <summary>System Schemas</summary>
+
+                {{ records_table(
+                    s.schemas
+                    | selectattr(
+                        'database_name',
+                        'equalto',
+                        db.database_name
+                    )
+                    | selectattr('is_system_schema')
+                    | list
+                ) }}
+
+                <p class="muted">
+                    Detailed system-schema objects
+                    are outside the collection scope.
+                </p>
+
+            </details>
+
+
+            <details>
+
+                <summary>
+                    All Configured Default Privileges
+                </summary>
+
+                {{ records_table(
+                    s.privileges.default_privileges
+                    | select('mapping')
+                    | reject('equalto', {})
+                    | selectattr(
+                        'database_name',
+                        'equalto',
+                        db.database_name
+                    )
+                    | list
+                ) }}
+
+            </details>
+
+        {% endif %}
+
+    </div>
+
+</details>
+
+{% endmacro %}
+
+
+<!-- ===================================================== -->
+<!-- DATABASE EXPLORER                                     -->
+<!-- ===================================================== -->
+
+<section class="panel" id="infrastructure">
+
+    <h2>Database Explorer</h2>
+
+    <h3>Microservice & Other Application Databases</h3>
+
+    {% for db in service_databases %}
+
+        {{ database_details(db) }}
+
+    {% else %}
+
+        <p class="muted">
+            No application databases discovered.
+        </p>
+
+    {% endfor %}
+
+    <details>
+
+        <summary>
+            Administrative & Template Databases
+            ({{ system_databases | length }})
+        </summary>
+
+        <div class="children">
+
+            {% for db in system_databases %}
+
+                {{ database_details(db) }}
+
+            {% endfor %}
+
+        </div>
+
+    </details>
+
+</section>
+
+
+<!-- ===================================================== -->
+<!-- MICROSERVICE ROLE COMPARISON                          -->
+<!-- ===================================================== -->
+
+<section class="panel" id="role-comparison">
+
+    <h2>Microservice Role Permission Comparison</h2>
+
+    <p class="muted">
+        Effective privileges collected from PostgreSQL.
+        Service roles are discovered using the naming
+        conventions: service_db, service_migrator and
+        service_app.
+    </p>
+
+    <p class="muted">
+        ALLOWED and DENIED describe collected privilege
+        checks, not guaranteed execution outcomes.
+        Authentication, ownership inheritance, row-level
+        security and object dependencies may affect
+        actual operations.
+    </p>
+
+    {% for db in service_databases
+        if db.database_name.endswith('_db') %}
+
+        {% set prefix = db.database_name[:-3] %}
+
+        {% set migrator_name = prefix ~ '_migrator' %}
+
+        {% set runtime_name = prefix ~ '_app' %}
+
+
+        {% set migrator = (
+            s.roles
+            | selectattr(
+                'role_name',
+                'equalto',
+                migrator_name
+            )
+            | list
+            | first
+            | default({})
+        ) %}
+
+
+        {% set runtime = (
+            s.roles
+            | selectattr(
+                'role_name',
+                'equalto',
+                runtime_name
+            )
+            | list
+            | first
+            | default({})
+        ) %}
+
+
+        <div class="role-comparison">
+
+            <h3>{{ db.database_name | e }}</h3>
+
+            {% if not migrator or not runtime %}
+
+                <div class="notice notice-warning">
+                    Expected migrator and runtime roles
+                    were not both discovered.
+                </div>
+
+            {% else %}
+
+                <div class="role-cards">
+
+                    <div class="role-card migrator">
+
+                        <strong>Migrator</strong>
+
+                        {{ migrator_name | e }}
+
+                        <p class="muted">
+                            Intended responsibility:
+                            database migrations and
+                            structural changes.
+                        </p>
+
+                    </div>
+
+                    <div class="role-card runtime">
+
+                        <strong>Runtime</strong>
+
+                        {{ runtime_name | e }}
+
+                        <p class="muted">
+                            Intended responsibility:
+                            normal application data
+                            operations.
+                        </p>
+
+                    </div>
+
+                </div>
+
+
+                {% set mdb = (
+                    s.privileges.database_access
+                    | selectattr(
+                        'database_name',
+                        'equalto',
+                        db.database_name
+                    )
+                    | selectattr(
+                        'role_name',
+                        'equalto',
+                        migrator_name
+                    )
+                    | list
+                    | first
+                    | default({})
+                ) %}
+
+
+                {% set rdb = (
+                    s.privileges.database_access
+                    | selectattr(
+                        'database_name',
+                        'equalto',
+                        db.database_name
+                    )
+                    | selectattr(
+                        'role_name',
+                        'equalto',
+                        runtime_name
+                    )
+                    | list
+                    | first
+                    | default({})
+                ) %}
+
+
+                {% set ms = (
+                    s.privileges.schema_access
+                    | select('mapping')
+                    | reject('equalto', {})
+                    | selectattr(
+                        'database_name',
+                        'equalto',
+                        db.database_name
+                    )
+                    | selectattr(
+                        'schema_name',
+                        'equalto',
+                        prefix
+                    )
+                    | selectattr(
+                        'role_name',
+                        'equalto',
+                        migrator_name
+                    )
+                    | list
+                    | first
+                    | default({})
+                ) %}
+
+
+                {% set rs = (
+                    s.privileges.schema_access
+                    | select('mapping')
+                    | reject('equalto', {})
+                    | selectattr(
+                        'database_name',
+                        'equalto',
+                        db.database_name
+                    )
+                    | selectattr(
+                        'schema_name',
+                        'equalto',
+                        prefix
+                    )
+                    | selectattr(
+                        'role_name',
+                        'equalto',
+                        runtime_name
+                    )
+                    | list
+                    | first
+                    | default({})
+                ) %}
+
+
+                <!-- DATABASE AND SCHEMA PERMISSIONS -->
+
+                <div class="table-wrapper">
+
+                    <table class="permission-table">
+
+                        <thead>
+
+                            <tr>
+
+                                <th>Permission</th>
+
+                                <th>
+                                    Migrator
+                                    <div class="muted">
+                                        {{ migrator_name | e }}
+                                    </div>
+                                </th>
+
+                                <th>
+                                    Runtime
+                                    <div class="muted">
+                                        {{ runtime_name | e }}
+                                    </div>
+                                </th>
+
+                            </tr>
+
+                        </thead>
+
+                        <tbody>
+
+                            <tr class="permission-section">
+                                <td colspan="3">
+                                    Database Permissions
+                                </td>
+                            </tr>
+
+                            {{ permission_row(
+                                'CONNECT privilege',
+                                mdb.get('can_connect'),
+                                rdb.get('can_connect')
+                            ) }}
+
+                            {{ permission_row(
+                                'CREATE schemas',
+                                mdb.get('can_create'),
+                                rdb.get('can_create')
+                            ) }}
+
+                            {{ permission_row(
+                                'CREATE temporary tables',
+                                mdb.get('can_create_temp'),
+                                rdb.get('can_create_temp')
+                            ) }}
+
+
+                            <tr class="permission-section">
+                                <td colspan="3">
+                                    Schema Permissions
+                                </td>
+                            </tr>
+
+                            {{ permission_row(
+                                'Schema USAGE',
+                                ms.get('can_use'),
+                                rs.get('can_use')
+                            ) }}
+
+                            {{ permission_row(
+                                'Schema CREATE',
+                                ms.get('can_create'),
+                                rs.get('can_create')
+                            ) }}
+
+
+                            <tr class="permission-section">
+                                <td colspan="3">
+                                    Structural Permissions
+                                </td>
+                            </tr>
+
+                            {{ permission_row(
+                                'CREATE TABLE (schema privilege)',
+                                ms.get('can_create'),
+                                rs.get('can_create')
+                            ) }}
+
+                            {{ permission_row(
+                                'CREATE SEQUENCE (schema privilege)',
+                                ms.get('can_create'),
+                                rs.get('can_create')
+                            ) }}
+
+                            {{ permission_row(
+                                'CREATE VIEW (schema privilege)',
+                                ms.get('can_create'),
+                                rs.get('can_create')
+                            ) }}
+
+                            {{ permission_row(
+                                'CREATE FUNCTION (schema privilege)',
+                                ms.get('can_create'),
+                                rs.get('can_create')
+                            ) }}
+
+
+                            <tr class="permission-section">
+                                <td colspan="3">
+                                    Administrative Role Attributes
+                                </td>
+                            </tr>
+
+                            {{ permission_row(
+                                'LOGIN',
+                                migrator.get('can_login'),
+                                runtime.get('can_login')
+                            ) }}
+
+                            {{ permission_row(
+                                'SUPERUSER',
+                                migrator.get('is_superuser'),
+                                runtime.get('is_superuser')
+                            ) }}
+
+                            {{ permission_row(
+                                'CREATEDB',
+                                migrator.get('can_create_database'),
+                                runtime.get('can_create_database')
+                            ) }}
+
+                            {{ permission_row(
+                                'CREATEROLE',
+                                migrator.get('can_create_role'),
+                                runtime.get('can_create_role')
+                            ) }}
+
+                            {{ permission_row(
+                                'REPLICATION',
+                                migrator.get('can_replicate'),
+                                runtime.get('can_replicate')
+                            ) }}
+
+                            {{ permission_row(
+                                'BYPASSRLS attribute',
+                                migrator.get('bypasses_rls'),
+                                runtime.get('bypasses_rls')
+                            ) }}
+
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+                <p class="muted">
+                    Schema CREATE indicates the ability
+                    to create objects in the schema.
+                    Individual object types may have
+                    additional prerequisites.
+                </p>
+
+
+                <!-- EXISTING TABLE PERMISSIONS -->
+
+                <h3>Existing Table Permissions</h3>
+
+                {% set tables = (
+                    valid_tables
+                    | selectattr(
+                        'database_name',
+                        'equalto',
+                        db.database_name
+                    )
+                    | selectattr(
+                        'schema_name',
+                        'equalto',
+                        prefix
+                    )
+                    | list
+                ) %}
+
+
+                {% if not tables %}
+
+                    <div class="notice">
+
+                        No application tables collected.
+
+                        <br>
+
+                        Actual table-level DML and
+                        ownership-based DDL permissions
+                        cannot yet be evaluated.
+
+                    </div>
+
+                {% endif %}
+
+
+                {% for table in tables %}
+
+                    {% set mt = (
+                        s.privileges.table_access
+                        | select('mapping')
+                        | reject('equalto', {})
+                        | selectattr(
+                            'database_name',
+                            'equalto',
+                            db.database_name
+                        )
+                        | selectattr(
+                            'schema_name',
+                            'equalto',
+                            prefix
+                        )
+                        | selectattr(
+                            'object_name',
+                            'equalto',
+                            table.object_name
+                        )
+                        | selectattr(
+                            'role_name',
+                            'equalto',
+                            migrator_name
+                        )
+                        | list
+                        | first
+                        | default({})
+                    ) %}
+
+
+                    {% set rt = (
+                        s.privileges.table_access
+                        | select('mapping')
+                        | reject('equalto', {})
+                        | selectattr(
+                            'database_name',
+                            'equalto',
+                            db.database_name
+                        )
+                        | selectattr(
+                            'schema_name',
+                            'equalto',
+                            prefix
+                        )
+                        | selectattr(
+                            'object_name',
+                            'equalto',
+                            table.object_name
+                        )
+                        | selectattr(
+                            'role_name',
+                            'equalto',
+                            runtime_name
+                        )
+                        | list
+                        | first
+                        | default({})
+                    ) %}
+
+
+                    <details>
+
+                        <summary>
+
+                            {{ table.object_name | e }}
+
+                            <span class="tag">
+                                Owner: {{ table.owner | e }}
+                            </span>
+
+                            {% if table.object_name ==
+                                  'flyway_schema_history' %}
+
+                                <span class="tag">
+                                    Migration Metadata
+                                </span>
+
+                            {% endif %}
+
+                        </summary>
+
+
+                        <div class="table-wrapper">
+
+                            <table class="permission-table">
+
+                                <thead>
+
+                                    <tr>
+                                        <th>Permission</th>
+                                        <th>Migrator</th>
+                                        <th>Runtime</th>
+                                    </tr>
+
+                                </thead>
+
+                                <tbody>
+
+                                    <tr class="permission-section">
+                                        <td colspan="3">
+                                            Ownership & DDL
+                                        </td>
+                                    </tr>
+
+                                    {{ permission_row(
+                                        'Direct table ownership',
+                                        table.owner == migrator_name,
+                                        table.owner == runtime_name
+                                    ) }}
+
+                                    <tr>
+
+                                        <td>
+                                            ALTER TABLE
+                                            (direct ownership)
+                                        </td>
+
+                                        <td>
+                                            {{ permission(
+                                                true
+                                                if table.owner ==
+                                                   migrator_name
+                                                else none
+                                            ) }}
+                                        </td>
+
+                                        <td>
+                                            {{ permission(
+                                                true
+                                                if table.owner ==
+                                                   runtime_name
+                                                else none
+                                            ) }}
+                                        </td>
+
+                                    </tr>
+
+                                    <tr>
+
+                                        <td>
+                                            DROP TABLE
+                                            (direct ownership)
+                                        </td>
+
+                                        <td>
+                                            {{ permission(
+                                                true
+                                                if table.owner ==
+                                                   migrator_name
+                                                else none
+                                            ) }}
+                                        </td>
+
+                                        <td>
+                                            {{ permission(
+                                                true
+                                                if table.owner ==
+                                                   runtime_name
+                                                else none
+                                            ) }}
+                                        </td>
+
+                                    </tr>
+
+
+                                    <tr class="permission-section">
+                                        <td colspan="3">
+                                            Data Manipulation
+                                        </td>
+                                    </tr>
+
+                                    {% for label, key in [
+                                        ('SELECT', 'can_select'),
+                                        ('INSERT', 'can_insert'),
+                                        ('UPDATE', 'can_update'),
+                                        ('DELETE', 'can_delete'),
+                                        ('TRUNCATE', 'can_truncate'),
+                                        ('REFERENCES', 'can_reference'),
+                                        ('TRIGGER', 'can_create_trigger')
+                                    ] %}
+
+                                        {{ permission_row(
+                                            label,
+                                            mt.get(key),
+                                            rt.get(key)
+                                        ) }}
+
+                                    {% endfor %}
+
+                                </tbody>
+
+                            </table>
+
+                        </div>
+
+
+                        <p class="muted">
+                            ALTER and DROP checks above
+                            show direct ownership only.
+                            Inherited ownership privileges
+                            and other authorization paths
+                            are not evaluated.
+                        </p>
+
+
+                        {% if table.rls_enabled %}
+
+                            <div class="notice notice-warning">
+
+                                Row-level security is enabled.
+
+                                {% if table.rls_forced %}
+
+                                    FORCE ROW LEVEL SECURITY
+                                    is enabled.
+
+                                {% else %}
+
+                                    Table owners may bypass
+                                    row-level security.
+
+                                {% endif %}
+
+                            </div>
+
+                        {% endif %}
+
+
+                        {% if table.object_name ==
+                              'flyway_schema_history' %}
+
+                            {% if rt.get('can_insert') is sameas true
+                               or rt.get('can_update') is sameas true
+                               or rt.get('can_delete') is sameas true
+                               or rt.get('can_truncate') is sameas true %}
+
+                                <div class="notice notice-danger">
+
+                                    SECURITY WARNING:
+                                    Runtime has effective
+                                    write or truncate privileges
+                                    on Flyway migration history.
+
+                                </div>
+
+                            {% elif rt.get('can_insert') is sameas false
+                               and rt.get('can_update') is sameas false
+                               and rt.get('can_delete') is sameas false
+                               and rt.get('can_truncate') is sameas false %}
+
+                                <div class="notice notice-success">
+
+                                    No effective table-level
+                                    INSERT, UPDATE, DELETE or
+                                    TRUNCATE privileges detected
+                                    for the runtime role.
+
+                                </div>
+
+                            {% else %}
+
+                                <div class="notice notice-warning">
+
+                                    Flyway history protection
+                                    could not be determined.
+
+                                </div>
+
+                            {% endif %}
+
+                        {% endif %}
+
+                    </details>
+
+                {% endfor %}
+
+
+                <!-- EXISTING SEQUENCE PERMISSIONS -->
+
+                <h3>Existing Sequence Permissions</h3>
+
+                {% set sequences = (
+                    valid_sequences
+                    | selectattr(
+                        'database_name',
+                        'equalto',
+                        db.database_name
+                    )
+                    | selectattr(
+                        'schema_name',
+                        'equalto',
+                        prefix
+                    )
+                    | list
+                ) %}
+
+
+                {% if not sequences %}
+
+                    <p class="muted">
+                        No application sequences collected.
+                    </p>
+
+                {% endif %}
+
+
+                {% for sequence in sequences %}
+
+                    {% set mq = (
+                        s.privileges.sequence_access
+                        | select('mapping')
+                        | reject('equalto', {})
+                        | selectattr(
+                            'database_name',
+                            'equalto',
+                            db.database_name
+                        )
+                        | selectattr(
+                            'schema_name',
+                            'equalto',
+                            prefix
+                        )
+                        | selectattr(
+                            'sequence_name',
+                            'equalto',
+                            sequence.object_name
+                        )
+                        | selectattr(
+                            'role_name',
+                            'equalto',
+                            migrator_name
+                        )
+                        | list
+                        | first
+                        | default({})
+                    ) %}
+
+
+                    {% set rq = (
+                        s.privileges.sequence_access
+                        | select('mapping')
+                        | reject('equalto', {})
+                        | selectattr(
+                            'database_name',
+                            'equalto',
+                            db.database_name
+                        )
+                        | selectattr(
+                            'schema_name',
+                            'equalto',
+                            prefix
+                        )
+                        | selectattr(
+                            'sequence_name',
+                            'equalto',
+                            sequence.object_name
+                        )
+                        | selectattr(
+                            'role_name',
+                            'equalto',
+                            runtime_name
+                        )
+                        | list
+                        | first
+                        | default({})
+                    ) %}
+
+
+                    <details>
+
+                        <summary>
+
+                            {{ sequence.object_name | e }}
+
+                            <span class="tag">
+                                Owner: {{ sequence.owner | e }}
+                            </span>
+
+                        </summary>
+
+                        <div class="table-wrapper">
+
+                            <table class="permission-table">
+
+                                <tr>
+                                    <th>Permission</th>
+                                    <th>Migrator</th>
+                                    <th>Runtime</th>
+                                </tr>
+
+                                {{ permission_row(
+                                    'USAGE',
+                                    mq.get('can_use'),
+                                    rq.get('can_use')
+                                ) }}
+
+                                {{ permission_row(
+                                    'SELECT',
+                                    mq.get('can_select'),
+                                    rq.get('can_select')
+                                ) }}
+
+                                {{ permission_row(
+                                    'UPDATE (setval)',
+                                    mq.get('can_update'),
+                                    rq.get('can_update')
+                                ) }}
+
+                            </table>
+
+                        </div>
+
+                        <p class="muted">
+                            nextval requires USAGE or UPDATE.
+                            currval requires USAGE or SELECT.
+                            setval requires UPDATE.
+                        </p>
+
+                    </details>
+
+                {% endfor %}
+
+
+                <!-- FUTURE OBJECT PERMISSIONS -->
+
+                <h3>Future Object Permissions</h3>
+
+                <p class="muted">
+                    Explicit default grants configured
+                    for objects created by the migrator.
+                    These are not existing object
+                    permissions or a complete evaluation
+                    of inherited privileges.
+                </p>
+
+
+                {% set defaults = (
+                    s.privileges.default_privileges
+                    | select('mapping')
+                    | reject('equalto', {})
+                    | selectattr(
+                        'database_name',
+                        'equalto',
+                        db.database_name
+                    )
+                    | selectattr(
+                        'creator_role',
+                        'equalto',
+                        migrator_name
+                    )
+                    | selectattr(
+                        'grantee',
+                        'equalto',
+                        runtime_name
+                    )
+                    | selectattr(
+                        'schema_name',
+                        'in',
+                        [prefix, '*']
+                    )
+                    | list
+                ) %}
+
+
+                {% set table_defaults = (
+                    defaults
+                    | selectattr(
+                        'object_type',
+                        'in',
+                        ['table', 'tables', 'TABLE', 'TABLES', 'r']
+                    )
+                    | map(attribute='privilege_type')
+                    | list
+                ) %}
+
+
+                {% set sequence_defaults = (
+                    defaults
+                    | selectattr(
+                        'object_type',
+                        'in',
+                        ['sequence', 'sequences',
+                         'SEQUENCE', 'SEQUENCES', 'S']
+                    )
+                    | map(attribute='privilege_type')
+                    | list
+                ) %}
+
+
+                <div class="table-wrapper">
+
+                    <table class="permission-table">
+
+                        <thead>
+
+                            <tr>
+                                <th>Future Object Permission</th>
+                                <th>Migrator</th>
+                                <th>Runtime Default Grant</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody>
+
+                            <tr class="permission-section">
+                                <td colspan="3">
+                                    Future Tables
+                                </td>
+                            </tr>
+
+                            {% for privilege in [
+                                'SELECT',
+                                'INSERT',
+                                'UPDATE',
+                                'DELETE',
+                                'TRUNCATE',
+                                'REFERENCES',
+                                'TRIGGER'
+                            ] %}
+
+                                <tr>
+
+                                    <td>{{ privilege }}</td>
+
+                                    <td class="muted">
+                                        Expected owner
+                                    </td>
+
+                                    <td>
+
+                                        {% if privilege in table_defaults %}
+
+                                            <span class="permission-allowed">
+                                                ✓ GRANTED
+                                            </span>
+
+                                        {% else %}
+
+                                            <span class="permission-unknown">
+                                                — NO DIRECT GRANT
+                                            </span>
+
+                                        {% endif %}
+
+                                    </td>
+
+                                </tr>
+
+                            {% endfor %}
+
+
+                            <tr class="permission-section">
+                                <td colspan="3">
+                                    Future Sequences
+                                </td>
+                            </tr>
+
+                            {% for privilege in [
+                                'USAGE',
+                                'SELECT',
+                                'UPDATE'
+                            ] %}
+
+                                <tr>
+
+                                    <td>{{ privilege }}</td>
+
+                                    <td class="muted">
+                                        Expected owner
+                                    </td>
+
+                                    <td>
+
+                                        {% if privilege in sequence_defaults %}
+
+                                            <span class="permission-allowed">
+                                                ✓ GRANTED
+                                            </span>
+
+                                        {% else %}
+
+                                            <span class="permission-unknown">
+                                                — NO DIRECT GRANT
+                                            </span>
+
+                                        {% endif %}
+
+                                    </td>
+
+                                </tr>
+
+                            {% endfor %}
+
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+
+                <details>
+
+                    <summary>
+                        Raw Default Privilege Records
+                        ({{ defaults | length }})
+                    </summary>
+
+                    {{ records_table(defaults) }}
+
+                </details>
+
+
+                <!-- FLYWAY HISTORY PROTECTION -->
+
+                <h3>Flyway History Protection</h3>
+
+                {% set history_tables = (
+                    valid_tables
+                    | selectattr(
+                        'database_name',
+                        'equalto',
+                        db.database_name
+                    )
+                    | selectattr(
+                        'object_name',
+                        'equalto',
+                        'flyway_schema_history'
+                    )
+                    | list
+                ) %}
+
+
+                {% if not history_tables %}
+
+                    <div class="notice notice-warning">
+
+                        flyway_schema_history has not
+                        been discovered.
+
+                        Actual history-table permissions
+                        cannot yet be verified.
+
+                    </div>
+
+                {% else %}
+
+                    {% for history in history_tables %}
+
+                        {% set history_access = (
+                            s.privileges.table_access
+                            | select('mapping')
+                            | reject('equalto', {})
+                            | selectattr(
+                                'database_name',
+                                'equalto',
+                                db.database_name
+                            )
+                            | selectattr(
+                                'schema_name',
+                                'equalto',
+                                history.schema_name
+                            )
+                            | selectattr(
+                                'object_name',
+                                'equalto',
+                                'flyway_schema_history'
+                            )
+                            | selectattr(
+                                'role_name',
+                                'equalto',
+                                runtime_name
+                            )
+                            | list
+                            | first
+                            | default({})
+                        ) %}
+
+
+                        <strong>
+                            {{ history.schema_name | e }}.
+                            flyway_schema_history
+                        </strong>
+
+
+                        <table class="permission-table">
+
+                            <tr>
+                                <th>Runtime Permission</th>
+                                <th>Actual Privilege</th>
+                                <th>Required</th>
+                            </tr>
+
+                            {% for label, key in [
+                                ('INSERT', 'can_insert'),
+                                ('UPDATE', 'can_update'),
+                                ('DELETE', 'can_delete'),
+                                ('TRUNCATE', 'can_truncate')
+                            ] %}
+
+                                <tr>
+
+                                    <td>{{ label }}</td>
+
+                                    <td>
+                                        {{ permission(
+                                            history_access.get(key)
+                                        ) }}
+                                    </td>
+
+                                    <td>
+                                        <span class="permission-denied">
+                                            DENIED
+                                        </span>
+                                    </td>
+
+                                </tr>
+
+                            {% endfor %}
+
+                        </table>
+
+
+                        {% if history_access.get('can_insert')
+                                  is sameas true
+                           or history_access.get('can_update')
+                                  is sameas true
+                           or history_access.get('can_delete')
+                                  is sameas true
+                           or history_access.get('can_truncate')
+                                  is sameas true %}
+
+                            <div class="notice notice-danger">
+
+                                SECURITY WARNING:
+                                Runtime can modify or
+                                truncate Flyway history.
+
+                            </div>
+
+                        {% elif history_access.get('can_insert')
+                                    is sameas false
+                             and history_access.get('can_update')
+                                    is sameas false
+                             and history_access.get('can_delete')
+                                    is sameas false
+                             and history_access.get('can_truncate')
+                                    is sameas false %}
+
+                            <div class="notice notice-success">
+
+                                Required table-level
+                                write restrictions are present.
+
+                            </div>
+
+                        {% else %}
+
+                            <div class="notice notice-warning">
+
+                                Insufficient information to
+                                evaluate history protection.
+
+                            </div>
+
+                        {% endif %}
+
+                    {% endfor %}
+
+                {% endif %}
+
+
+                {% if 'INSERT' in table_defaults
+                   or 'UPDATE' in table_defaults
+                   or 'DELETE' in table_defaults
+                   or 'TRUNCATE' in table_defaults %}
+
+                    <div class="notice notice-warning">
+
+                        Future table write grants are configured.
+
+                        If Flyway creates its history table
+                        in a schema covered by these grants,
+                        runtime may receive write privileges
+                        unless additional protection exists.
+
+                    </div>
+
+                {% endif %}
+
+
+                <!-- CROSS-DATABASE ISOLATION -->
+
+                <h3>Cross-Database Isolation</h3>
+
+                <p class="muted">
+                    Effective CONNECT privileges on
+                    databases outside this microservice.
+                </p>
+
+                <div class="table-wrapper">
+
+                    <table class="permission-table">
+
+                        <thead>
+
+                            <tr>
+                                <th>External Database</th>
+                                <th>Migrator</th>
+                                <th>Runtime</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody>
+
+                        {% for other_db in s.databases
+                            if other_db.database_name !=
+                               db.database_name %}
+
+                            {% set ma = (
+                                s.privileges.database_access
+                                | selectattr(
+                                    'database_name',
+                                    'equalto',
+                                    other_db.database_name
+                                )
+                                | selectattr(
+                                    'role_name',
+                                    'equalto',
+                                    migrator_name
+                                )
+                                | list
+                                | first
+                                | default({})
+                            ) %}
+
+                            {% set ra = (
+                                s.privileges.database_access
+                                | selectattr(
+                                    'database_name',
+                                    'equalto',
+                                    other_db.database_name
+                                )
+                                | selectattr(
+                                    'role_name',
+                                    'equalto',
+                                    runtime_name
+                                )
+                                | list
+                                | first
+                                | default({})
+                            ) %}
+
+                            <tr>
+
+                                <td>
+                                    {{ other_db.database_name | e }}
+                                </td>
+
+                                {% if not other_db.allows_connections %}
+
+                                    <td class="muted">
+                                        DISABLED
+                                    </td>
+
+                                    <td class="muted">
+                                        DISABLED
+                                    </td>
+
+                                {% else %}
+
+                                    <td>
+                                        {{ permission(
+                                            ma.get('can_connect')
+                                        ) }}
+                                    </td>
+
+                                    <td>
+                                        {{ permission(
+                                            ra.get('can_connect')
+                                        ) }}
+                                    </td>
+
+                                {% endif %}
+
+                            </tr>
+
+                        {% endfor %}
+
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            {% endif %}
+
+        </div>
+
+    {% else %}
+
+        <p class="muted">
+            No databases matching the microservice
+            naming convention were discovered.
+        </p>
+
+    {% endfor %}
+
+</section>
+
+
+<!-- ===================================================== -->
+<!-- DATABASE ACCESS MATRIX                                -->
+<!-- ===================================================== -->
+
+<section class="panel" id="access">
+
+    <h2>Database Access Matrix</h2>
+
+    <p class="muted">
+        Effective CONNECT privileges combined with
+        database connection settings and role login
+        attributes. Actual authentication is not tested.
+    </p>
+
+    <div class="table-wrapper">
+
+        <table>
+
+            <thead>
+
+                <tr>
+
+                    <th>Role</th>
+
+                    {% for db in s.databases %}
+
+                        <th>
+                            {{ db.database_name | e }}
+                        </th>
+
+                    {% endfor %}
+
+                </tr>
+
+            </thead>
+
+            <tbody>
+
+            {% for role in s.roles
+                if not role.is_system_role %}
+
+                <tr>
+
+                    <td>
+
+                        {{ role.role_name | e }}
+
+                        {% if role.is_superuser %}
+
+                            <span class="tag">
+                                Superuser
+                            </span>
+
+                        {% elif role.role_name.endswith('_migrator') %}
+
+                            <span class="tag">
+                                Migrator
+                            </span>
+
+                        {% elif role.role_name.endswith('_app') %}
+
+                            <span class="tag">
+                                Runtime
+                            </span>
+
+                        {% endif %}
+
+                    </td>
+
+
+                    {% for db in s.databases %}
+
+                        {% set access = (
+                            s.privileges.database_access
+                            | selectattr(
+                                'database_name',
+                                'equalto',
+                                db.database_name
+                            )
+                            | selectattr(
+                                'role_name',
+                                'equalto',
+                                role.role_name
+                            )
+                            | list
+                        ) %}
+
+                        <td>
+
+                            {% if not db.allows_connections %}
+
+                                <span class="muted">
+                                    DISABLED
+                                </span>
+
+                            {% elif not role.can_login %}
+
+                                <span class="muted">
+                                    NOLOGIN
+                                </span>
+
+                            {% elif not access %}
+
+                                <span class="muted">
+                                    UNKNOWN
+                                </span>
+
+                            {% else %}
+
+                                {{ permission(
+                                    access[0].can_connect
+                                ) }}
+
+                            {% endif %}
+
+                        </td>
+
+                    {% endfor %}
+
+                </tr>
+
+            {% endfor %}
+
+            </tbody>
+
+        </table>
+
+    </div>
+
+</section>
+
+
+<!-- ===================================================== -->
+<!-- INSTANCE ROLES                                        -->
+<!-- ===================================================== -->
+
+<section class="panel" id="roles">
+
+    <h2>Instance-Level Roles</h2>
+
+    <h3>Application & Administrative Roles</h3>
+
+    {% for role in s.roles
+        if not role.is_system_role %}
+
+        <details>
+
+            <summary>
+
+                {{ role.role_name | e }}
+
+                {% if role.is_superuser %}
+
+                    <span class="tag">Superuser</span>
+
+                {% endif %}
+
+                {% if role.role_name.endswith('_migrator') %}
+
+                    <span class="tag">Migrator</span>
+
+                {% elif role.role_name.endswith('_app') %}
+
+                    <span class="tag">Runtime</span>
+
+                {% endif %}
+
+                {% if role.can_login %}
+
+                    <span class="tag">LOGIN</span>
+
+                {% else %}
+
+                    <span class="tag">NOLOGIN</span>
+
+                {% endif %}
+
+            </summary>
+
+            {{ properties(role) }}
+
+            <details>
+
+                <summary>Database Access</summary>
+
+                {{ records_table(
+                    s.privileges.database_access
+                    | selectattr(
+                        'role_name',
+                        'equalto',
+                        role.role_name
+                    )
+                    | list
+                ) }}
+
+            </details>
+
+            <details>
+
+                <summary>Role Memberships</summary>
+
+                {{ records_table(
+                    s.role_memberships
+                    | selectattr(
+                        'member_role',
+                        'equalto',
+                        role.role_name
+                    )
+                    | list
+                ) }}
+
+            </details>
+
+        </details>
+
+    {% endfor %}
+
+
+    <details>
+
+        <summary>PostgreSQL System Roles</summary>
+
+        <div class="children">
+
+        {% for role in s.roles
+            if role.is_system_role %}
+
+            <details>
+
+                <summary>
+                    {{ role.role_name | e }}
+                </summary>
+
+                {{ properties(role) }}
+
+            </details>
+
+        {% endfor %}
+
+        </div>
+
+    </details>
+
+
+    <details>
+
+        <summary>All Role Memberships</summary>
+
+        {{ records_table(s.role_memberships) }}
+
+    </details>
+
+</section>
+
+
+<!-- ===================================================== -->
+<!-- INSTANCE CONFIGURATION                                -->
+<!-- ===================================================== -->
+
+<section class="panel" id="instance">
+
+    <h2>PostgreSQL Instance Configuration</h2>
+
+    {{ properties(s.instance) }}
+
+</section>
+
+
+<!-- ===================================================== -->
+<!-- INSPECTION SCOPE                                      -->
+<!-- ===================================================== -->
+
+<section class="panel" id="scope">
+
+    <h2>Snapshot Inspection Scope</h2>
+
+    {{ properties(s.metadata) }}
+
+    {{ properties(s.inspection) }}
+
+    <div class="notice">
+
+        This snapshot contains infrastructure metadata.
+
+        It does not contain application records,
+        database passwords or a recoverable database backup.
+
+        <br><br>
+
+        Privilege checks describe the collected
+        PostgreSQL catalog state. They do not replace
+        authentication tests, authorization tests or
+        database isolation integration tests.
+
+        <br><br>
+
+        Metadata is collected through sequential queries,
+        rather than one atomic cluster-wide transaction.
+
+    </div>
+
+</section>
+
+
+<footer>
+
+    PostgreSQL Infrastructure Explorer
+
+    · Snapshot {{ s.metadata.snapshot_id | e }}
+
+    · Generated {{ s.metadata.completed_at | e }}
+
+</footer>
+
+</main>
+
+
+<script>
+
+    /*
+     * Expand the target database and its parent
+     * containers when clicking a topology node.
+     */
+
+    document.querySelectorAll('.database-node')
+        .forEach(link => {
+
+            link.addEventListener('click', event => {
+
+                const targetId = link
+                    .getAttribute('href')
+                    .slice(1);
+
+                const target =
+                    document.getElementById(targetId);
+
+                if (!target) {
+                    return;
+                }
+
+                event.preventDefault();
+
+                let current = target;
+
+                while (current) {
+
+                    if (current.tagName === 'DETAILS') {
+                        current.open = true;
+                    }
+
+                    current = current.parentElement;
+                }
+
+                target.scrollIntoView({
+                    behavior: 'smooth',
+                    block: 'start'
+                });
+
+                history.replaceState(
+                    null,
+                    '',
+                    '#' + targetId
+                );
+
+            });
+
+        });
+
+</script>
+
+</body>
+</html>

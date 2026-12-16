@@ -1,0 +1,27 @@
+---
+- name: Verify service role authentication
+  community.postgresql.postgresql_ping:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ item.name }}"
+    login_password: "{{ lookup('ansible.builtin.env', item.password_env) }}"
+    login_db: "{{ database.name }}"
+  loop:
+    - "{{ database.roles.migrator }}"
+    - "{{ database.roles.runtime }}"
+  register: service_connections
+  no_log: true
+
+- name: Assert service role connectivity
+  ansible.builtin.assert:
+    that:
+      - item.is_available
+    fail_msg: "Service role authentication failed."
+  loop: "{{ service_connections.results }}"
+  no_log: true
+
+- name: Report successful role authentication
+  ansible.builtin.debug:
+    msg: >-
+      Both service roles successfully authenticated
+      against {{ database.name }}.

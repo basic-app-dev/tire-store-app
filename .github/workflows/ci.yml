@@ -1,0 +1,169 @@
+
+name: Continuous Integration
+
+on:
+  push:
+    branches:
+      - '**'
+
+  pull_request:
+
+  workflow_dispatch:
+
+  merge_group:
+
+  schedule:
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+
+  detect-changes:
+
+    name: Detect Changes
+
+    runs-on: ubuntu-latest
+
+    outputs:
+
+      database_services:
+        ${{ steps.changes.outputs.database_services }}
+
+      backend_services:
+        ${{ steps.changes.outputs.backend_services }}
+
+      has_database_changes:
+        ${{ steps.changes.outputs.has_database_changes }}
+
+      has_backend_changes:
+        ${{ steps.changes.outputs.has_backend_changes }}
+
+    steps:
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install change detection dependencies
+        run: python -m pip install PyYAML==6.0.2
+
+      - name: Detect affected services
+        id: changes
+
+        env:
+          BASE_SHA: >-
+            ${{ github.event.pull_request.base.sha
+                || github.event.before
+                || '' }}
+
+          HEAD_SHA: >-
+            ${{ github.event.pull_request.head.sha
+                || github.sha }}
+
+        run: python .github/scripts/detect-changes.py
+
+
+  db-integration:
+
+    name: Database Integration
+
+    needs: detect-changes
+
+    if: >-
+      ${{
+        needs.detect-changes.outputs.has_database_changes == 'true'
+        ||
+        needs.detect-changes.outputs.has_backend_changes == 'true'
+      }}
+
+    uses: ./.github/workflows/db-integration.yml
+
+    with:
+
+      database_services:
+        ${{ needs.detect-changes.outputs.database_services }}
+
+      backend_services:
+        ${{ needs.detect-changes.outputs.backend_services }}
+
+
+  quality-gate:
+
+    name: CI Quality Gate
+
+    runs-on: ubuntu-latest
+
+    if: always()
+
+    needs:
+      - detect-changes
+      - db-integration
+
+    steps:
+
+      - name: Verify required CI results
+
+        env:
+          DETECTION_RESULT:
+            ${{ needs.detect-changes.result }}
+
+          INTEGRATION_RESULT:
+            ${{ needs.db-integration.result }}
+
+          DATABASE_REQUIRED:
+            ${{ needs.detect-changes.outputs.has_database_changes }}
+
+          BACKEND_REQUIRED:
+            ${{ needs.detect-changes.outputs.has_backend_changes }}
+
+        run: |
+          echo "Change detection: $DETECTION_RESULT"
+          echo "Database integration: $INTEGRATION_RESULT"
+
+          if [[ "$DETECTION_RESULT" != "success" ]]; then
+            echo "Change detection failed"
+            exit 1
+          fi
+
+          if [[ "$DATABASE_REQUIRED" != "true" &&
+                "$DATABASE_REQUIRED" != "false" ]]; then
+            echo "Invalid database requirement"
+            exit 1
+          fi
+
+          if [[ "$BACKEND_REQUIRED" != "true" &&
+                "$BACKEND_REQUIRED" != "false" ]]; then
+            echo "Invalid backend requirement"
+            exit 1
+          fi
+
+          if [[ "$DATABASE_REQUIRED" == "true" ||
+                "$BACKEND_REQUIRED" == "true" ]]; then
+
+            if [[ "$INTEGRATION_RESULT" != "success" ]]; then
+              echo "Required integration tests failed"
+              exit 1
+            fi
+
+          else
+
+            if [[ "$INTEGRATION_RESULT" != "skipped" ]]; then
+              echo "Unexpected integration result"
+              exit 1
+            fi
+
+          fi
+
+          echo "All required CI checks passed"

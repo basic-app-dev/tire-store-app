@@ -1,0 +1,114 @@
+
+---
+- name: Check Docker availability
+  ansible.builtin.command:
+    argv:
+      - docker
+      - info
+  changed_when: false
+
+- name: Generate unique test identifier
+  ansible.builtin.set_fact:
+    fresh_test_id: >-
+      {{ lookup(
+        'ansible.builtin.password',
+        '/dev/null',
+        length=16,
+        chars=['ascii_lowercase', 'digits']
+      ) }}
+
+- name: Define temporary infrastructure
+  ansible.builtin.set_fact:
+    fresh_container_name: "tire-store-postgres-test-{{ fresh_test_id }}"
+    fresh_volume_name: "tire-store-postgres-test-data-{{ fresh_test_id }}"
+    fresh_postgres_image: "imresamu/postgis:16-3.6.1-bookworm"
+    fresh_init_directory: >-
+      {{ playbook_dir }}/../../containers/postgres/init
+
+- name: Check PostgreSQL initialization directory
+  ansible.builtin.stat:
+    path: "{{ fresh_init_directory }}"
+  register: fresh_init_directory_status
+
+- name: Validate initialization directory
+  ansible.builtin.assert:
+    that:
+      - fresh_init_directory_status.stat.exists
+      - fresh_init_directory_status.stat.isdir
+    fail_msg: "PostgreSQL initialization directory is missing."
+
+- name: Create temporary PostgreSQL volume
+  ansible.builtin.command:
+    argv:
+      - docker
+      - volume
+      - create
+      - --label
+      - "fresh-provision.id={{ fresh_test_id }}"
+      - "{{ fresh_volume_name }}"
+  register: fresh_volume_result
+
+- name: Start temporary PostgreSQL container
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - --detach
+      - --name
+      - "{{ fresh_container_name }}"
+      - --label
+      - "fresh-provision.id={{ fresh_test_id }}"
+      - --env
+      - POSTGRES_USER
+      - --env
+      - POSTGRES_PASSWORD
+      - --env
+      - POSTGRES_DB=postgres
+      - --publish
+      - "127.0.0.1::5432"
+      - --volume
+      - "{{ fresh_volume_name }}:/var/lib/postgresql/data"
+      - --volume
+      - "{{ fresh_init_directory }}:/docker-entrypoint-initdb.d:ro"
+      - "{{ fresh_postgres_image }}"
+  environment:
+    POSTGRES_USER: "{{ postgres_admin_user }}"
+    POSTGRES_PASSWORD: "{{ postgres_admin_password }}"
+  register: fresh_container_result
+  no_log: true
+
+- name: Discover temporary PostgreSQL host port
+  ansible.builtin.command:
+    argv:
+      - docker
+      - port
+      - "{{ fresh_container_name }}"
+      - "5432/tcp"
+  register: fresh_port_result
+  changed_when: false
+
+- name: Extract temporary PostgreSQL port
+  ansible.builtin.set_fact:
+    fresh_postgres_port: >-
+      {{ fresh_port_result.stdout.split(':')[-1] | trim | int }}
+
+- name: Validate temporary PostgreSQL port
+  ansible.builtin.assert:
+    that:
+      - fresh_postgres_port | int > 0
+      - fresh_postgres_port | int <= 65535
+      - fresh_postgres_port | int != postgres_port | int
+    fail_msg: "Temporary PostgreSQL port is invalid or conflicts with development."
+
+- name: Redirect PostgreSQL connection to temporary instance
+  ansible.builtin.set_fact:
+    postgres_host: "127.0.0.1"
+    postgres_port: "{{ fresh_postgres_port | int }}"
+
+- name: Display temporary infrastructure
+  ansible.builtin.debug:
+    msg:
+      - "Temporary container: {{ fresh_container_name }}"
+      - "Temporary volume: {{ fresh_volume_name }}"
+      - "PostgreSQL host: {{ postgres_host }}"
+      - "PostgreSQL port: {{ postgres_port }}"

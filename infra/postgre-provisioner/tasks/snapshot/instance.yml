@@ -1,0 +1,49 @@
+---
+- name: Inspect PostgreSQL instance
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      SELECT
+        version() AS version,
+        current_setting('server_version') AS server_version,
+        current_setting('server_version_num')::integer
+          AS server_version_num,
+        current_setting('port')::integer AS server_port,
+        current_setting('max_connections')::integer
+          AS max_connections,
+        current_setting('shared_buffers') AS shared_buffers,
+        current_setting('timezone') AS timezone,
+        pg_postmaster_start_time() AS started_at,
+        pg_is_in_recovery() AS in_recovery,
+        current_database() AS connected_database,
+        current_user AS connected_user,
+        (
+          SELECT system_identifier::text
+          FROM pg_control_system()
+        ) AS system_identifier;
+  register: instance_query
+  changed_when: false
+  no_log: true
+
+- name: Store PostgreSQL instance metadata
+  ansible.builtin.set_fact:
+    snapshot_instance: >-
+      {{
+        instance_query.query_result[0]
+        | combine({
+            'connection_host': postgres_host,
+            'connection_port': postgres_port | int
+          })
+      }}
+
+- name: Report PostgreSQL instance inspection
+  ansible.builtin.debug:
+    msg: >-
+      Successfully inspected PostgreSQL
+      {{ snapshot_instance.server_version }}
+      at {{ snapshot_instance.connection_host }}:
+      {{ snapshot_instance.connection_port }}.

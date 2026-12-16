@@ -54,3 +54,7 @@ values-secret*.yaml
 !kind/cluster.yaml
 !base/**/*.yaml
 !overlays/**/*.yaml
+
+# PostgreSQL provisioner generated files
+/postgre-provisioner/snapshots/
+/postgre-provisioner/.venv/
