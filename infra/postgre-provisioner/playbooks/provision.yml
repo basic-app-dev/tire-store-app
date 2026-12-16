@@ -1,0 +1,20 @@
+---
+- name: Provision PostgreSQL database
+  hosts: localhost
+  gather_facts: false
+
+  vars_files:
+    - "../databases/{{ service }}.yml"
+
+  tasks:
+    - name: Validate configuration
+      ansible.builtin.import_tasks: ../tasks/validate.yml
+
+    - name: Harden shared PostgreSQL infrastructure
+      ansible.builtin.import_tasks: ../tasks/provision/harden.yml
+
+    - name: Provision database infrastructure
+      ansible.builtin.import_tasks: ../tasks/provision/provision.yml
+
+    - name: Configure database permissions
+      ansible.builtin.import_tasks: ../tasks/provision/permission.yml

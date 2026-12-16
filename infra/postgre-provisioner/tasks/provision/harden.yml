@@ -1,0 +1,23 @@
+---
+- name: Revoke PUBLIC privileges on managed administrative databases
+  community.postgresql.postgresql_privs:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+
+    type: database
+    objs: "{{ item }}"
+    roles: PUBLIC
+    privs: ALL
+    state: absent
+
+  loop: "{{ postgres_restricted_databases }}"
+  no_log: true
+
+- name: Report successful database hardening
+  ansible.builtin.debug:
+    msg: >-
+      PUBLIC privileges have been revoked on
+      {{ postgres_restricted_databases | join(', ') }}.

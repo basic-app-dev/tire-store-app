@@ -1,0 +1,105 @@
+---
+- name: Inspect service database ownership
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      SELECT
+        datname AS database_name,
+        pg_get_userbyid(datdba) AS database_owner
+      FROM pg_catalog.pg_database
+      WHERE datname = %(database)s;
+    named_args:
+      database: "{{ database.name }}"
+  register: database_ownership
+  changed_when: false
+  no_log: true
+
+- name: Assert service database exists
+  ansible.builtin.assert:
+    that:
+      - database_ownership.query_result | length == 1
+    fail_msg: "Database {{ database.name }} does not exist."
+
+- name: Assert service database ownership
+  ansible.builtin.assert:
+    that:
+      - database_ownership.query_result[0].database_owner == postgres_admin_user
+    fail_msg: >-
+      Database {{ database.name }} has an incorrect owner.
+    success_msg: >-
+      Database {{ database.name }} is correctly owned
+      by {{ postgres_admin_user }}.
+
+- name: Inspect service schema ownership
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query: |
+      SELECT
+        nspname AS schema_name,
+        pg_get_userbyid(nspowner) AS schema_owner
+      FROM pg_catalog.pg_namespace
+      WHERE nspname = %(schema)s;
+    named_args:
+      schema: "{{ database.schema }}"
+  register: schema_ownership
+  changed_when: false
+  no_log: true
+
+- name: Assert service schema exists
+  ansible.builtin.assert:
+    that:
+      - schema_ownership.query_result | length == 1
+    fail_msg: "Schema {{ database.schema }} does not exist."
+
+- name: Assert service schema ownership
+  ansible.builtin.assert:
+    that:
+      - schema_ownership.query_result[0].schema_owner == postgres_admin_user
+    fail_msg: >-
+      Schema {{ database.schema }} has an incorrect owner.
+    success_msg: >-
+      Schema {{ database.schema }} is correctly owned
+      by {{ postgres_admin_user }}.
+
+
+- name: Inspect migration schema ownership
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query: |
+      SELECT
+        nspname AS schema_name,
+        pg_get_userbyid(nspowner) AS owner
+      FROM pg_catalog.pg_namespace
+      WHERE nspname = %(schema)s;
+    named_args:
+      schema: "{{ database.migration_schema }}"
+  register: migration_schema_ownership
+  changed_when: false
+  no_log: true
+
+- name: Assert migration schema exists
+  ansible.builtin.assert:
+    that:
+      - migration_schema_ownership.rowcount | int == 1
+    fail_msg: "Migration metadata schema does not exist."
+
+- name: Assert migration schema ownership
+  ansible.builtin.assert:
+    that:
+      - migration_schema_ownership.query_result[0].owner == postgres_admin_user
+    fail_msg: "Migration metadata schema has an incorrect owner."
+    success_msg: >-
+      Schema {{ database.migration_schema }}
+      is correctly owned by {{ postgres_admin_user }}.
