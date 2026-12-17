@@ -18,6 +18,11 @@ FROM eclipse-temurin:25-jre AS runner
 
 WORKDIR /app
 
+# Install curl for the Compose healthcheck
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends curl && \
+    rm -rf /var/lib/apt/lists/*
+
 # Create unprivileged system user & group
 RUN groupadd -r appgroup -g 1001 && \
     useradd -r -u 1001 -g appgroup -m -d /app appuser

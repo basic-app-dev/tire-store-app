@@ -179,6 +179,14 @@ services:
     build:
       context: ../../backend/services/notification
       dockerfile: Dockerfile
+    env_file:
+      - path: ../../backend/services/notification/.env
+        required: false
+    environment:
+      NOTIFICATION_DB_URL: jdbc:postgresql://postgres:5432/notification_db
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "8095:8095"
     networks:
