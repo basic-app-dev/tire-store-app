@@ -90,3 +90,39 @@ docker compose -f infra/containers/docker-compose.yml logs -f
 # Gracefully stop all services
 docker compose -f infra/containers/docker-compose.yml down
 ```
+
+### Keycloak employee administration client
+
+`identity-access-admin` is a confidential OIDC client for `client_credentials` in
+`carzoneauto-internal`. It is separate from `identity-access-service`. Its
+configuration disables interactive grants and full scope and omits the
+`carzoneauto-end-user` scope. The service account has no administrative role or
+policy grants while TIRE-241's permission contract is pending. TIRE-211's hold on
+destructive compensation remains in effect.
+
+**Fresh realm.** Compose starts Keycloak with `--import-realm`. The
+[internal realm definition](keycloak/carzoneauto-internal-realm.json) creates the
+client and adds the optional, single-valued `provisioning_correlation_id` user
+attribute with admin-only read and write access. The rest of the profile matches
+the [Keycloak 26.8.2 defaults](https://github.com/keycloak/keycloak/blob/26.8.2/services/src/main/resources/org/keycloak/userprofile/config/keycloak-default-user-profile.json).
+Keycloak generates the client secret at creation. An authorized operator stores
+it in the environment's secret store for Identity Access. Keep the value out of
+realm files, environment examples, shell history, logs, and Git.
+
+**Existing realm.** Startup import skips an existing realm. In an approved
+environment, use the Admin Console or Admin REST API for a targeted update to
+`carzoneauto-internal`.
+
+1. Look up the exact client ID and inspect the current User Profile. If either
+   the client or the correlation attribute already exists with conflicting
+   settings, stop for operator review before making changes.
+2. If the client is absent, create it from the `identity-access-admin` client
+   object in the realm definition. For an existing match, verify its grant
+   settings, linked scopes, and effective service-account permissions. Reuse
+   its credential. Rotate credentials only as a separate, coordinated action.
+3. If the correlation attribute is absent, append its definition to the realm's
+   current User Profile. Preserve all other attributes, groups, validations, and
+   the unmanaged-attribute policy when applying the merged profile.
+4. Read back the client and profile. A second application should verify both
+   entries and finish without changes. Keep the existing realm and data volume
+   in place throughout the update.
