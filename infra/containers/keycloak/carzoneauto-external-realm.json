@@ -11,7 +11,25 @@
     "editUsernameAllowed": false,
     "rememberMe": false,
     "bruteForceProtected": true,
+    "accessTokenLifespan": 300,
+    "ssoSessionIdleTimeout": 604800,
+    "ssoSessionMaxLifespan": 2592000,
+    "revokeRefreshToken": true,
+    "refreshTokenMaxReuse": 0,
+    "defaultOptionalClientScopes": [],
+    "roles": {
+      "realm": [
+        { "name": "offline_access" }
+      ]
+    },
     "clientScopes": [
+      {
+        "name": "offline_access",
+        "protocol": "openid-connect",
+        "attributes": {
+          "include.in.openid.provider.metadata": "false"
+        }
+      },
       {
         "name": "carzoneauto-end-user",
         "description": "End-user JWT claims and API audience",
