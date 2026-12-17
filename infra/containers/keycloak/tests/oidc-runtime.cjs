@@ -5,7 +5,8 @@ const { join } = require('node:path');
 const { before, test } = require('node:test');
 
 const { readRealm, readRuntimePath, verifyRuntimeDiscovery } = require('./prepare-runtime-realms.cjs');
-const fixtures = require('./oidc-clients.json');
+const registrations = require('../oidc-client-registrations.json');
+const redirects = require('./oidc-clients.json');
 
 const origin = process.env.KEYCLOAK_TEST_ORIGIN ?? '';
 const fixtureDirectory = process.env.KEYCLOAK_TEST_REALMS;
@@ -17,7 +18,7 @@ const httpRelativePath = readRuntimePath(fixtureDirectory);
 const requireFromWeb = createRequire(join(__dirname, '../../../../apps/customer-web/package.json'));
 const { chromium } = requireFromWeb('@playwright/test');
 
-const realmNames = Object.keys(fixtures);
+const realmNames = Object.keys(registrations);
 const issuers = Object.fromEntries(realmNames.map((realm) =>
   [realm, `${origin}${httpRelativePath}/realms/${realm}`]));
 
@@ -25,10 +26,9 @@ before(async () => {
   await Promise.all(Object.values(issuers).map((issuer) => verifyRuntimeDiscovery(issuer)));
 });
 
-function authorizationRequest(issuer, client) {
+function authorizationRequest(issuer, client, redirect = client.redirectUris[0]) {
   const verifier = randomBytes(32).toString('base64url');
   const state = randomBytes(24).toString('base64url');
-  const redirect = client.redirectUris[0];
   const url = new URL(`${issuer}/protocol/openid-connect/auth`);
   url.search = new URLSearchParams({
     response_type: 'code',
@@ -61,14 +61,18 @@ async function withBrowser(check) {
   }
 }
 
-async function submitForm(page, request, selector, fields, authorization) {
+async function postForm(page, request, selector, fields, authorization) {
   const form = page.locator(selector);
   assert.equal(await form.count(), 1, `Expected ${selector} on the Keycloak page`);
   const action = new URL(await form.getAttribute('action'), page.url());
   const loginPath = `${new URL(authorization.issuer).pathname}/login-actions/`;
   assert.ok(action.origin === origin && action.pathname.startsWith(loginPath),
     'Form action must use the intended disposable realm');
-  const reply = await request.post(action.href, { form: fields, maxRedirects: 0 });
+  return request.post(action.href, { form: fields, maxRedirects: 0 });
+}
+
+async function submitForm(page, request, selector, fields, authorization) {
+  const reply = await postForm(page, request, selector, fields, authorization);
   const location = reply.headers().location;
   assert.ok(location, `Keycloak did not return a callback from ${selector} (HTTP ${reply.status()})`);
   const callback = new URL(location);
@@ -92,15 +96,15 @@ function requestTokens(issuer, client, grant, authenticateClient) {
   });
 }
 
-function redeemCode(issuer, client, authorization, code, proof) {
+function redeemCode(issuer, client, authorization, code, { authenticateClient, verifier = authorization.verifier }) {
   return requestTokens(issuer, client, {
     grant_type: 'authorization_code', redirect_uri: authorization.redirect, code,
-    code_verifier: proof.verifier ?? authorization.verifier,
-  }, proof.authenticateClient);
+    ...(verifier === null ? {} : { code_verifier: verifier }),
+  }, authenticateClient);
 }
 
-async function signIn(page, request, issuer, client, fields) {
-  const authorization = authorizationRequest(issuer, client);
+async function signIn(page, request, issuer, client, fields, redirect) {
+  const authorization = authorizationRequest(issuer, client, redirect);
   await page.goto(authorization.url.href);
   const code = await submitForm(page, request, '#kc-form-login', fields, authorization);
   return redeemCode(issuer, client, authorization, code, { authenticateClient: !client.publicClient });
@@ -146,43 +150,74 @@ for (const [index, realmName] of realmNames.entries()) {
   assert.ok(user?.email.endsWith('@example.invalid'), 'Expected a generated fixture identity');
   const fields = { username: user.username, password: user.credentials[0].value };
 
-  const clients = fixtures[realmName].map((fixture) => {
-    const client = runtimeRealm.clients.find(({ clientId }) => clientId === fixture.clientId);
-    assert.ok(client && client.redirectUris[0] === fixture.redirectUris[0], 'Expected a generated client');
+  const clients = registrations[realmName].map(({ clientId }) => {
+    const client = runtimeRealm.clients.find((client) => client.clientId === clientId);
+    assert.ok(client, 'Expected a rendered registration');
+    assert.deepEqual(client.redirectUris, redirects[clientId].redirectUris);
+    assert.equal(client.attributes['post.logout.redirect.uris'], redirects[clientId].postLogoutRedirectUris.join('##'));
     return client;
   });
   const webClient = clients.find(({ publicClient }) => !publicClient);
 
   for (const client of clients) {
-    test(`${client.clientId} issues a signed, classified access token`, () =>
-      withBrowser(async (page, request) => {
-        const response = await signIn(page, request, issuer, client, fields);
-        await verifyAccessToken(response, issuer, client.clientId, accountType);
-      }));
+    for (const [index, redirect] of client.redirectUris.entries()) {
+      test(`${client.clientId} issues a signed, classified access token via callback ${index + 1}`, () =>
+        withBrowser(async (page, request) => {
+          const response = await signIn(page, request, issuer, client, fields, redirect);
+          await verifyAccessToken(response, issuer, client.clientId, accountType);
+        }));
+    }
 
-    test(`${client.clientId} enforces ${client.publicClient ? 'PKCE' : 'client authentication'}`, () =>
-      withBrowser(async (page, request) => {
-        const authorization = authorizationRequest(issuer, client);
-        if (client.publicClient) {
-          const noChallenge = new URL(authorization.url);
-          noChallenge.searchParams.delete('code_challenge');
-          noChallenge.searchParams.delete('code_challenge_method');
-          const rejection = await request.get(noChallenge.href, { maxRedirects: 0 });
-          const location = rejection.headers().location;
-          assert.ok(location && new URL(location).searchParams.get('error') === 'invalid_request',
-            'Expected Keycloak to reject a mobile request without a PKCE challenge');
+    test(`${client.clientId} rejects authorization without an S256 challenge`, async () => {
+      const { url, redirect, state } = authorizationRequest(issuer, client);
+      for (const method of [null, 'plain']) {
+        if (method === null) {
+          url.searchParams.delete('code_challenge');
+          url.searchParams.delete('code_challenge_method');
+        } else {
+          url.searchParams.set('code_challenge', randomBytes(32).toString('base64url'));
+          url.searchParams.set('code_challenge_method', method);
         }
-        await page.goto(authorization.url.href);
-        const code = await submitForm(page, request, '#kc-form-login', fields, authorization);
-        const response = await redeemCode(issuer, client, authorization, code, {
-          authenticateClient: false,
-          verifier: client.publicClient ? randomBytes(32).toString('base64url') : undefined,
-        });
-        const { error } = await response.json();
-        const denial = client.publicClient ? [400, 'invalid_grant'] : [401, 'unauthorized_client'];
-        assert.ok(response.status === denial[0] && error === denial[1],
-          'Expected the token endpoint to reject missing or incorrect client proof');
-      }));
+        const rejection = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+        const location = rejection.headers.get('location');
+        assert.ok(location, 'Expected a protocol error at the registered callback');
+        const callback = new URL(location);
+        const destination = new URL(callback);
+        destination.search = '';
+        assert.ok(destination.href === redirect && callback.searchParams.get('state') === state &&
+          callback.searchParams.get('error') === 'invalid_request' && !callback.searchParams.has('code'),
+        'Keycloak must reject a missing or non-S256 challenge before login');
+      }
+    });
+
+    for (const proof of ['missing', 'incorrect']) {
+      test(`${client.clientId} rejects PKCE token redemption when the verifier is ${proof}`, () =>
+        withBrowser(async (page, request) => {
+          const authorization = authorizationRequest(issuer, client);
+          await page.goto(authorization.url.href);
+          const code = await submitForm(page, request, '#kc-form-login', fields, authorization);
+          const response = await redeemCode(issuer, client, authorization, code, {
+            authenticateClient: !client.publicClient,
+            verifier: proof === 'missing' ? null : randomBytes(32).toString('base64url'),
+          });
+          const { error } = await response.json();
+          assert.ok(response.status === 400 && error === 'invalid_grant',
+            'A valid code and client authentication must not bypass the PKCE verifier');
+        }));
+    }
+
+    if (!client.publicClient) {
+      test(`${client.clientId} requires client authentication even with a valid PKCE verifier`, () =>
+        withBrowser(async (page, request) => {
+          const authorization = authorizationRequest(issuer, client);
+          await page.goto(authorization.url.href);
+          const code = await submitForm(page, request, '#kc-form-login', fields, authorization);
+          const response = await redeemCode(issuer, client, authorization, code, { authenticateClient: false });
+          const { error } = await response.json();
+          assert.ok(response.status === 401 && error === 'unauthorized_client',
+            'A valid PKCE verifier must not bypass confidential client authentication');
+        }));
+    }
 
     test(`${client.clientId} is unavailable in the other realm`, async () => {
       const { url } = authorizationRequest(otherIssuer, client);
@@ -193,10 +228,12 @@ for (const [index, realmName] of realmNames.entries()) {
 
     test(`${client.clientId} rejects unregistered callback paths`, async () => {
       const { url, redirect } = authorizationRequest(issuer, client);
-      url.searchParams.set('redirect_uri', `${redirect}-unregistered`);
-      const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
-      assert.equal(response.status, 400, 'Expected the altered path to be rejected');
-      assert.ok(!response.headers.has('location'), 'An unregistered callback must not receive a redirect');
+      for (const candidate of [`${redirect}-unregistered`, `${redirect}*`]) {
+        url.searchParams.set('redirect_uri', candidate);
+        const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+        assert.equal(response.status, 400, 'Expected the altered path to be rejected');
+        assert.ok(!response.headers.has('location'), 'An unregistered callback must not receive a redirect');
+      }
     });
   }
 
@@ -219,7 +256,7 @@ for (const [index, realmName] of realmNames.entries()) {
       assert.ok(error === 'invalid_grant', 'Expected the used refresh token to be rejected as invalid');
     }));
 
-  test(`${realmName} TIRE-238 omits offline access and rejects it for both fixture clients`, async () => {
+  test(`${realmName} TIRE-238 omits offline access and rejects it for both registrations`, async () => {
     const { scopes_supported: scopes } = await verifyRuntimeDiscovery(issuer);
     assert.ok(Array.isArray(scopes) && scopes.includes('openid') && !scopes.includes('offline_access'),
       'Realm discovery must advertise openid without offline_access');
@@ -238,23 +275,47 @@ for (const [index, realmName] of realmNames.entries()) {
     }
   });
 
-  test(`${realmName} TIRE-238 accepts the synthetic post-logout URL`, () =>
-    withBrowser(async (page, request) => {
-      const login = await signIn(page, request, issuer, webClient, fields);
-      const { id_token: idToken } = await verifyAccessToken(login, issuer, webClient.clientId, accountType);
-      assert.ok(typeof idToken === 'string' && idToken.length > 0, 'Expected a synthetic ID token');
+  for (const client of clients) {
+    for (const [index, redirect] of redirects[client.clientId].postLogoutRedirectUris.entries()) {
+      test(`${client.clientId} allows registered post-logout redirect ${index + 1} and rejects unlisted destinations`, () =>
+        withBrowser(async (page, request) => {
+          const login = await signIn(page, request, issuer, client, fields);
+          const { id_token: idToken } = await verifyAccessToken(login, issuer, client.clientId, accountType);
+          assert.ok(typeof idToken === 'string' && idToken.length > 0, 'Expected a synthetic ID token');
 
-      const { end_session_endpoint: endpoint } = await verifyRuntimeDiscovery(issuer);
-      assert.ok(endpoint === `${issuer}/protocol/openid-connect/logout`, 'Unexpected logout endpoint');
-      const state = randomBytes(24).toString('base64url');
-      const redirect = webClient.attributes['post.logout.redirect.uris'];
-      const logout = new URL(endpoint);
-      logout.search = new URLSearchParams({ id_token_hint: idToken, post_logout_redirect_uri: redirect, state });
-      const response = await request.get(logout.href, { maxRedirects: 0 });
-      const expected = new URL(redirect);
-      expected.searchParams.set('state', state);
-      assert.ok(response.status() === 302 && response.headers().location === expected.href,
-        'Expected Keycloak to return the synthetic logout redirect and state');
+          const { end_session_endpoint: endpoint } = await verifyRuntimeDiscovery(issuer);
+          const state = randomBytes(24).toString('base64url');
+          const logout = new URL(endpoint);
+          logout.search = new URLSearchParams({ id_token_hint: idToken, state });
+          for (const denied of [client.redirectUris[0], `${redirect}*`]) {
+            logout.searchParams.set('post_logout_redirect_uri', denied);
+            const response = await request.get(logout.href, { maxRedirects: 0 });
+            assert.equal(response.status(), 400, 'Expected Keycloak to reject an unregistered post-logout URI');
+            assert.ok(!response.headers().location, 'An unregistered logout URI must not receive a redirect');
+          }
+          logout.searchParams.set('post_logout_redirect_uri', redirect);
+          const response = await request.get(logout.href, { maxRedirects: 0 });
+          const expected = new URL(redirect);
+          expected.searchParams.set('state', state);
+          assert.ok(response.status() === 302 && response.headers().location === expected.href,
+            'Expected Keycloak to return the synthetic logout redirect and state');
+        }));
+    }
+  }
+
+  test(`${realmName} rejects the other realm's identity at its own portal`, () =>
+    withBrowser(async (page, request) => {
+      const otherRealm = readRealm(fixtureDirectory, realmNames[1 - index]);
+      const otherUser = otherRealm.users.find(({ username }) => username === `oidc-test-${otherRealm.realm}`);
+      assert.ok(otherUser?.email.endsWith('@example.invalid'), 'Expected a generated fixture identity');
+      const authorization = authorizationRequest(issuer, webClient);
+      await page.goto(authorization.url.href);
+      const response = await postForm(page, request, '#kc-form-login', {
+        username: otherUser.username, password: otherUser.credentials[0].value,
+      }, authorization);
+      assert.equal(response.status(), 200, 'Expected the login form to be shown again');
+      assert.ok(!response.headers().location && (await response.text()).includes('Invalid username or password.'),
+        'The other realm identity must not receive an authorization redirect');
     }));
 
   test(`${realmName} exposes self-registration only for customers`, () =>
@@ -278,11 +339,27 @@ for (const [index, realmName] of realmNames.entries()) {
       await page.locator('#kc-register-form').waitFor({ state: 'visible' });
       const username = `oidc-test-registration-${randomBytes(8).toString('hex')}`;
       const password = randomBytes(32).toString('hex');
-      const code = await submitForm(page, request, '#kc-register-form', {
+      const registrationFields = {
         username, password, 'password-confirm': password,
-        firstName: 'Synthetic', lastName: 'Customer', email: `${username}@example.invalid`,
+        firstName: 'Synthetic', lastName: 'Customer',
+      };
+      const employeeRealm = readRealm(fixtureDirectory, 'carzoneauto-internal');
+      const employee = employeeRealm.users.find(({ username }) => username === 'oidc-test-carzoneauto-internal');
+      assert.ok(employee?.email.endsWith('@example.invalid'), 'Expected a generated employee identity');
+      const guarded = await postForm(page, request, '#kc-register-form', {
+        ...registrationFields, email: employee.email,
       }, authorization);
-      const response = await redeemCode(issuer, client, authorization, code, { authenticateClient: true });
+      assert.ok(guarded.status() === 200 && !guarded.headers().location &&
+        (await guarded.text()).includes('An employee is already using this email address.'),
+      'The customer realm must block registration using the employee email');
+      // The guard response can rotate the form action. Reload the form from the same disposable issuer.
+      const customerAuthorization = authorizationRequest(issuer, client);
+      await page.goto(customerAuthorization.url.href);
+      await page.locator('#kc-registration a').click();
+      const code = await submitForm(page, request, '#kc-register-form', {
+        ...registrationFields, email: `${username}@example.invalid`,
+      }, customerAuthorization);
+      const response = await redeemCode(issuer, client, customerAuthorization, code, { authenticateClient: true });
       await verifyAccessToken(response, issuer, client.clientId, accountType);
     }));
 }

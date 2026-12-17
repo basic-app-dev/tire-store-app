@@ -1,0 +1,82 @@
+{
+  "carzoneauto-external": [
+    {
+      "clientId": "customer-web",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "webOrigins": [],
+      "defaultClientScopes": ["basic", "carzoneauto-end-user"],
+      "optionalClientScopes": [],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "client.session.idle.timeout": "604800",
+        "client.session.max.lifespan": "2592000"
+      }
+    },
+    {
+      "clientId": "customer-mobile",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "webOrigins": [],
+      "defaultClientScopes": ["basic", "carzoneauto-end-user"],
+      "optionalClientScopes": [],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      }
+    }
+  ],
+  "carzoneauto-internal": [
+    {
+      "clientId": "employee-web",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "webOrigins": [],
+      "defaultClientScopes": ["basic", "carzoneauto-end-user"],
+      "optionalClientScopes": [],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "client.session.idle.timeout": "1800",
+        "client.session.max.lifespan": "43200"
+      }
+    },
+    {
+      "clientId": "employee-mobile",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "webOrigins": [],
+      "defaultClientScopes": ["basic", "carzoneauto-end-user"],
+      "optionalClientScopes": [],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "client.session.idle.timeout": "1800",
+        "client.session.max.lifespan": "43200"
+      }
+    }
+  ]
+}
