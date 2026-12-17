@@ -1,0 +1,28 @@
+---
+- name: Configure database connection privileges
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      REVOKE ALL PRIVILEGES ON DATABASE "{{ database.name }}" FROM PUBLIC;
+      GRANT CONNECT ON DATABASE "{{ database.name }}"
+        TO "{{ database.roles.migrator.name }}", "{{ database.roles.runtime.name }}";
+  no_log: true
+
+- name: Remove excessive direct privileges on the extension database
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      REVOKE CREATE, TEMPORARY ON DATABASE "{{ database.name }}"
+        FROM "{{ database.roles.migrator.name }}", "{{ database.roles.runtime.name }}";
+      REVOKE GRANT OPTION FOR CONNECT ON DATABASE "{{ database.name }}"
+        FROM "{{ database.roles.migrator.name }}", "{{ database.roles.runtime.name }}";
+  no_log: true
+  when: database.extensions | default([]) | length > 0

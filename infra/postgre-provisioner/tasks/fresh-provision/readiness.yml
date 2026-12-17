@@ -1,0 +1,82 @@
+
+---
+- name: Wait for temporary PostgreSQL port
+  ansible.builtin.wait_for:
+    host: "{{ postgres_host }}"
+    port: "{{ postgres_port | int }}"
+    state: started
+    timeout: 120
+    delay: 2
+
+- name: Wait for PostgreSQL authentication readiness
+  community.postgresql.postgresql_ping:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+  register: fresh_postgres_connection
+  until: fresh_postgres_connection.is_available | default(false)
+  retries: 30
+  delay: 2
+  no_log: true
+
+- name: Inspect initial PostgreSQL databases
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      SELECT datname AS database_name
+      FROM pg_catalog.pg_database
+      ORDER BY datname;
+  register: fresh_initial_databases
+  changed_when: false
+  no_log: true
+
+- name: Verify PostgreSQL database state is fresh
+  ansible.builtin.assert:
+    that:
+      - >-
+        (
+          fresh_initial_databases.query_result
+          | map(attribute='database_name')
+          | list
+          | sort
+        ) == ['postgres', 'template0', 'template1']
+    fail_msg: "Temporary PostgreSQL instance contains unexpected databases."
+    success_msg: "Temporary PostgreSQL contains only default databases."
+
+- name: Inspect existing service roles
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ postgres_admin_database }}"
+    query: |
+      SELECT rolname
+      FROM pg_catalog.pg_roles
+      WHERE rolname IN (
+        %(migrator)s,
+        %(runtime)s
+      );
+    named_args:
+      migrator: "{{ database.roles.migrator.name }}"
+      runtime: "{{ database.roles.runtime.name }}"
+  register: fresh_initial_roles
+  changed_when: false
+  no_log: true
+
+- name: Verify service roles do not exist
+  ansible.builtin.assert:
+    that:
+      - fresh_initial_roles.rowcount | int == 0
+    fail_msg: "Service roles already exist in the temporary instance."
+    success_msg: "No previously provisioned service roles exist."
+
+- name: Confirm temporary PostgreSQL readiness
+  ansible.builtin.debug:
+    msg: "Fresh PostgreSQL instance is ready for provisioning."

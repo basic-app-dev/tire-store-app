@@ -1,0 +1,21 @@
+---
+- name: Verify Keycloak PostgreSQL database
+  hosts: localhost
+  gather_facts: false
+
+  vars_files:
+    - "../../databases/keycloak.yml"
+
+  tasks:
+    - name: Validate Keycloak configuration
+      ansible.builtin.import_tasks: ../../tasks/keycloak/validate.yml
+
+    - name: Verify Keycloak database infrastructure
+      ansible.builtin.import_tasks: ../../tasks/keycloak/verify.yml
+
+    - name: Report successful Keycloak verification
+      ansible.builtin.debug:
+        msg: >-
+          Database {{ database.name }} passed authentication,
+          role attribute, ownership, privilege,
+          operation, and isolation checks.

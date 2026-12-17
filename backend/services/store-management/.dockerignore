@@ -4,3 +4,5 @@ build
 .gitignore
 *.log
 .DS_Store
+.env
+.env.*

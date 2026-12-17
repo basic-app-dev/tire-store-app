@@ -1,0 +1,91 @@
+
+---
+- name: Clean up temporary PostgreSQL infrastructure
+  when: fresh_test_id is defined
+  block:
+    - name: Find temporary PostgreSQL container
+      ansible.builtin.command:
+        argv:
+          - docker
+          - ps
+          - --all
+          - --quiet
+          - --filter
+          - "label=fresh-provision.id={{ fresh_test_id }}"
+      register: fresh_cleanup_containers
+      changed_when: false
+      failed_when: false
+
+    - name: Remove temporary PostgreSQL container
+      ansible.builtin.command:
+        argv:
+          - docker
+          - rm
+          - --force
+          - "{{ item }}"
+      loop: "{{ fresh_cleanup_containers.stdout_lines | default([]) }}"
+      register: fresh_container_removal
+      failed_when: false
+
+    - name: Find temporary PostgreSQL volume
+      ansible.builtin.command:
+        argv:
+          - docker
+          - volume
+          - ls
+          - --quiet
+          - --filter
+          - "label=fresh-provision.id={{ fresh_test_id }}"
+      register: fresh_cleanup_volumes
+      changed_when: false
+      failed_when: false
+
+    - name: Remove temporary PostgreSQL volume
+      ansible.builtin.command:
+        argv:
+          - docker
+          - volume
+          - rm
+          - "{{ item }}"
+      loop: "{{ fresh_cleanup_volumes.stdout_lines | default([]) }}"
+      register: fresh_volume_removal
+      failed_when: false
+
+    - name: Confirm temporary container removal
+      ansible.builtin.command:
+        argv:
+          - docker
+          - ps
+          - --all
+          - --quiet
+          - --filter
+          - "label=fresh-provision.id={{ fresh_test_id }}"
+      register: fresh_remaining_containers
+      changed_when: false
+      failed_when: false
+
+    - name: Confirm temporary volume removal
+      ansible.builtin.command:
+        argv:
+          - docker
+          - volume
+          - ls
+          - --quiet
+          - --filter
+          - "label=fresh-provision.id={{ fresh_test_id }}"
+      register: fresh_remaining_volumes
+      changed_when: false
+      failed_when: false
+
+    - name: Verify temporary infrastructure cleanup
+      ansible.builtin.assert:
+        that:
+          - fresh_remaining_containers.rc == 0
+          - fresh_remaining_volumes.rc == 0
+          - fresh_remaining_containers.stdout | trim | length == 0
+          - fresh_remaining_volumes.stdout | trim | length == 0
+        fail_msg: >-
+          Temporary infrastructure cleanup failed.
+          Inspect Docker resources with label
+          fresh-provision.id={{ fresh_test_id }}.
+        success_msg: "Temporary PostgreSQL container and volume removed."
