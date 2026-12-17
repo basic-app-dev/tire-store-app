@@ -6,7 +6,27 @@ Run the static suite from the repository root with Node 20 or later.
 node --test infra/containers/keycloak/tests/realm-contract.test.cjs
 ```
 
-The suite checks the source realm boundaries, registration policy, external email guard, access-token mappers, and TIRE-238 realm policy. It also checks the four client fixtures, synthetic secret generation, and the Compose import mounts. The client and logout URLs in `oidc-clients.json` use reserved test destinations. Application owners supply the real per-environment allowlists and web credential provisioning for TIRE-234 through TIRE-237.
+The static suite checks the four registration definitions, realm and token policy, environment and secret validation, refusal to publish output on invalid inputs, and the existing Compose import mounts.
+
+## Render registrations for an approved environment
+
+`../oidc-client-registrations.json` supplies the four client definitions. The renderer loads the TIRE-238 source realms, adds the registrations and the `basic` scope needed for `sub` and `auth_time`, and preserves the realm policy and `carzoneauto-end-user` scope. The `customer-web` and `employee-web` clients require both `S256` and client authentication. The `customer-mobile` and `employee-mobile` clients require `S256` and carry no credentials.
+
+Use a separate, independently reviewed redirect inventory for each environment. Its four JSON keys are `customer-web`, `customer-mobile`, `employee-web`, and `employee-mobile`. Each entry has only `redirectUris` and `postLogoutRedirectUris`, with nonempty arrays of distinct, exact URLs. Application owners must verify the deployed BFF routes, native dispatch and ownership of mobile link domains or private-use schemes before any rollout.
+
+Both lists use the same narrow grammar. Use canonical HTTPS URLs with a lowercase DNS host and an absolute path. A path is `/` or slash-separated nonempty segments of ASCII letters, digits, dots, underscores, hyphens and tildes, with an optional trailing slash. Dot segments, query strings, fragments, percent-encoding, userinfo and wildcards are rejected. Production excludes IP literals, loopback and reserved development or test names. A production mobile client may also use an owner-approved lowercase reverse-domain scheme with at least three DNS-style labels, followed by a colon and a single leading slash for the path. Private-use production redirects have no authority or port. Development additionally permits web HTTP or HTTPS on exact loopback hosts and the matching app's Expo scheme with a rooted path or the fixed `auth` authority.
+
+Supply `CUSTOMER_WEB_OIDC_CLIENT_SECRET` and `EMPLOYEE_WEB_OIDC_CLIENT_SECRET` through the operator's secret environment. Use independent high-entropy values per client and environment, each with at least 32 URL-safe characters from `A-Z`, `a-z`, `0-9`, `.`, `_`, `~` and `-`. The corresponding BFF receives its credential server-side. Keep credentials out of redirect JSON, arguments, console history, and artifacts.
+
+Create the private parent described below. From the repository root, render into a new child of that parent. Select `development` explicitly when provisioning a development environment.
+
+```powershell
+node infra/containers/keycloak/render-oidc-realms.cjs production $approvedRedirectFile (Join-Path $fixtureParent 'realms')
+```
+
+The renderer validates the inputs, writes both files in a private staging directory and publishes the complete directory with a same-filesystem rename. Use a new child name with letters, digits, hyphens or underscores. Renderer invocations serialize by destination within the trusted private parent. Keep other writers out of that parent. If a process is killed, check for an abandoned lock or staging directory before retrying.
+
+Treat both generated files as credentials. Keep them out of exports, logs and artifacts. Production provisioning still requires approved redirects, separately provisioned BFF credentials and an authorized rollout. The existing Compose startup uses the baseline realm files. Startup import skips existing realms, which require separate authorization and a reconciliation and read-back plan.
 
 ## Dependencies for an authorized live run
 
@@ -21,9 +41,11 @@ pnpm --filter '@tire-store/customer-web' exec playwright install --only-shell ch
 
 On Linux, if Chromium reports missing system libraries, use `pnpm --filter '@tire-store/customer-web' exec playwright install-deps chromium` with authorization to install system packages.
 
-## Prepare a disposable run
+## Prepare a private output directory
 
-Create a dedicated private parent outside Git worktrees and all artifact directories. The generator requires it beneath the OS temporary directory and refuses to overwrite a previous import. On Linux it checks the parent owner and permissions. Use `mktemp -d "${TMPDIR:-/tmp}/carzoneauto-oidc.XXXXXXXX"` and keep mode `0700`. On Windows use a private NTFS directory with an inheritance-protected ACL for the current user. POSIX modes in Node do not establish a Windows ACL. The generator checks path containment on Windows and relies on the caller to set and verify the ACL before generating credentials.
+Create a dedicated private parent outside Git worktrees and artifact directories. On Linux use `mktemp -d "${TMPDIR:-/tmp}/carzoneauto-oidc.XXXXXXXX"` on a native Linux filesystem and keep the parent and output directories at `0700`. Realm JSON and disposable `run.json` use `0600`. On Windows the renderer verifies an inheritance-protected NTFS ACL granting access only to the current user.
+
+For Linux bind mounts, match the file owner to the actual Keycloak runtime UID on the mount and mount each file read-only. The tested image runs as UID 1000 and GID 0. Confirm those IDs and account for any user namespace mapping in your runtime. A restricted runtime-owned secret mount is another option when the renderer and Keycloak use different users. Keep generated files at `0600`. Verify ownership, modes and readability from the container without printing the file contents.
 
 ```powershell
 $fixtureParent = Join-Path $env:TEMP ('carzoneauto-oidc-' + [guid]::NewGuid())
@@ -40,34 +62,96 @@ $actualAcl = Get-Acl -LiteralPath $fixtureParent -ErrorAction Stop
 $rules = @($actualAcl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
 if (!$actualAcl.AreAccessRulesProtected -or $rules.Count -ne 1 -or
     $rules[0].IdentityReference.Value -ne $sid.Value) { throw 'The fixture parent ACL is not private' }
+```
 
+## Prepare a disposable run
+
+`oidc-clients.json` contains only reserved disposable callback and post-logout inputs. The fixture generator calls the same renderer and adds fresh synthetic identities and credentials. Use a new private parent for every run.
+
+```powershell
 $env:KEYCLOAK_TEST_REALMS = Join-Path $fixtureParent 'realms'
 $runPath = node infra/containers/keycloak/tests/prepare-runtime-realms.cjs $env:KEYCLOAK_TEST_REALMS
 if ($LASTEXITCODE -ne 0) { throw 'Fixture preparation failed' }
 $env:KEYCLOAK_TEST_ORIGIN = 'http://127.0.0.1:18096'
 ```
 
-On Linux, pass a new `realms` child of the `mktemp` directory to the same Node command, then set the same two environment variables. The printed value and `run.json` record the unique HTTP path for this run. The two realm files contain synthetic credentials. Mount those files individually and read-only into `/opt/keycloak/data/import`. Keep `run.json` on the host. Exclude the temporary directory, credentials and tokens from logs, browser traces, and artifacts. When the named disposable services have been removed, delete the private temporary parent and clear the two environment variables. Apply the same cleanup after failed runs.
+On Linux, pass a new `realms` child of the `mktemp` directory to the same Node command, then export `KEYCLOAK_TEST_REALMS` and `KEYCLOAK_TEST_ORIGIN` for the test runner. `run.json` records the unique HTTP path for this run and is published with the two realm files. Mount only the realm files individually and read-only. Exclude generated files, credentials and tokens from logs, browser traces and artifacts.
 
 ## Run Keycloak in isolation
 
-Use the custom `tire-store/keycloak:26.8.2` image built from `infra/containers/keycloak/Dockerfile`. It contains `employee-email-guard`, which the external realm imports. Publish only the Keycloak HTTP port on `127.0.0.1` and use an unused port. Use fresh storage for each run because Keycloak skips startup import for existing realms. Use separate container and network names from development and Testcontainers sessions.
+The tested custom Keycloak 26.8.2 image contains `employee-email-guard` and is tagged `tire-store/keycloak:26.8.2-b2a2-5a755f8b` locally. Its image ID is `sha256:f7d401b490191fa94ca0d9481de4ae0467ede08f985f4bdd9011227db1fcad7e`. PostgreSQL 16.11 runs in `imresamu/postgis:16-3.6.1-bookworm` with image ID `sha256:74377ef202667cf7ec0d3e03699e43f037f1773323fc6a60445041eb821ffa10`. Playwright is pinned to 1.65.0 by the lockfile.
 
 For a Windows rebuild, run the Git archive pipeline through `cmd.exe` so the tar stream stays binary. Use `git -c core.autocrlf=false -c core.eol=lf archive --format=tar HEAD:infra/containers/keycloak` as the build context so `gradlew` keeps LF line endings inside the Linux build.
 
-- **Disposable smoke check.** Start the custom image with `start-dev --db=dev-file --import-realm`. This checks startup, the provider, and basic protocol behavior with temporary file-backed storage.
-- **PostgreSQL-backed integration.** Use the same custom image with `start --http-enabled=true --db=postgres --import-realm` and a dedicated empty PostgreSQL 16 database on the run’s private network. Supply only synthetic database credentials through the isolated runtime. Keep the database off host-published ports. This checks the imports and protocol behavior with the PostgreSQL runtime. Production ingress and session infrastructure require separate verification.
-
-For either startup command, pass `--http-relative-path` with the generated `$runPath` and `--hostname` with the full public fixture URL, for example `"$env:KEYCLOAK_TEST_ORIGIN$runPath"`. Set `KEYCLOAK_TEST_ORIGIN` to the origin alone and use the current run’s fixture directory. Before submitting any credentials, the runner requires both realms’ public discovery metadata and protocol endpoints to match that run’s path exactly.
+Run the following in PowerShell after preparing the fixture. Use an unused host port that matches `KEYCLOAK_TEST_ORIGIN`. On native Linux the same Docker arguments apply, using `export` for the environment variables and a mode-0600 bind mount owned by the mapped runtime UID. The database uses fresh memory-backed storage and has no published port.
 
 ```powershell
+$ErrorActionPreference = 'Stop'
+$run = 'oidc-' + [guid]::NewGuid().ToString('N')
+$label = "oidc.checkpoint=$run"
+$net = "$run-net"
+$db = "$run-db"
+$keycloak = "$run-kc"
+$kcImage = 'tire-store/keycloak:26.8.2-b2a2-5a755f8b'
+$pgImage = 'imresamu/postgis:16-3.6.1-bookworm'
+$external = Join-Path $env:KEYCLOAK_TEST_REALMS 'carzoneauto-external-realm.json'
+$internal = Join-Path $env:KEYCLOAK_TEST_REALMS 'carzoneauto-internal-realm.json'
+$hostPort = ([uri]$env:KEYCLOAK_TEST_ORIGIN).Port
+$networkId = docker network create --label $label $net
+if ($LASTEXITCODE -ne 0) { throw 'Network creation failed' }
+
+$env:POSTGRES_PASSWORD = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+try {
+  $dbId = docker run -d --name $db --label $label --network $net `
+    --tmpfs '/var/lib/postgresql/data:rw,size=384m' `
+    -e POSTGRES_DB=keycloak -e POSTGRES_USER=keycloak -e POSTGRES_PASSWORD $pgImage
+  if ($LASTEXITCODE -ne 0) { throw 'Database startup failed' }
+  $ready = $false
+  for ($attempt = 0; $attempt -lt 60; $attempt++) {
+    docker exec $dbId pg_isready -q -h 127.0.0.1 -U keycloak -d keycloak
+    if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+    Start-Sleep -Seconds 1
+  }
+  if (!$ready) { throw 'Database readiness timed out' }
+  $env:KC_DB_PASSWORD = $env:POSTGRES_PASSWORD
+  $kcId = docker run -d --name $keycloak --label $label --network $net `
+    -p "127.0.0.1:${hostPort}:8080" -e KC_DB_PASSWORD -e KC_DB_USERNAME=keycloak `
+    -e "KC_DB_URL=jdbc:postgresql://${db}:5432/keycloak" `
+    --mount "type=bind,source=$external,target=/opt/keycloak/data/import/carzoneauto-external-realm.json,readonly" `
+    --mount "type=bind,source=$internal,target=/opt/keycloak/data/import/carzoneauto-internal-realm.json,readonly" `
+    $kcImage start --db=postgres --http-enabled=true --import-realm `
+    "--http-relative-path=$runPath" "--hostname=$env:KEYCLOAK_TEST_ORIGIN$runPath"
+  if ($LASTEXITCODE -ne 0) { throw 'Keycloak startup failed' }
+} finally {
+  Remove-Item Env:POSTGRES_PASSWORD, Env:KC_DB_PASSWORD -ErrorAction SilentlyContinue
+}
+
+foreach ($realm in @('carzoneauto-external', 'carzoneauto-internal')) {
+  $issuer = "$env:KEYCLOAK_TEST_ORIGIN$runPath/realms/$realm"
+  $ready = $false
+  for ($attempt = 0; $attempt -lt 90; $attempt++) {
+    try {
+      $metadata = Invoke-RestMethod "$issuer/.well-known/openid-configuration" `
+        -MaximumRedirection 0 -TimeoutSec 2
+      if ($metadata.issuer -eq $issuer) { $ready = $true; break }
+    } catch {
+      Start-Sleep -Seconds 1
+    }
+  }
+  if (!$ready) { throw "Discovery readiness timed out for $realm" }
+}
 node --test infra/containers/keycloak/tests/oidc-runtime.cjs
+if ($LASTEXITCODE -ne 0) { throw 'Disposable OIDC verification failed' }
 ```
 
-The runtime suite combines direct OIDC protocol checks with browser-assisted Keycloak login and registration. It covers signed token issuance and claims, client authentication, mobile PKCE, callback allowlists, realm-specific client availability, and customer-only self-registration. It checks a 300-second issued lifetime with one second of tolerance for Keycloak's separate issuance and expiry clock reads. TIRE-238 also checks that each realm rotates online refresh tokens and rejects a used token, and that discovery and both fixture clients in each realm deny offline access. The synthetic logout smoke test checks the end-session response and allowlisted redirect without navigating to an application.
+The run-specific HTTP path changes a build-time option. The original `--optimized` startup failed because the supplied path differed from the persisted one. The second startup omitted `--db=postgres` and selected the wrong JDBC driver. Use the command above to let Keycloak rebuild for the path and select PostgreSQL explicitly.
 
-The disposable copies read the SSO, token, and offline-access policy from the source realms. Static tests fail on missing or incorrect policy. Keycloak 26.8.2 otherwise creates and assigns an offline scope during realm import. The sources declare the `offline_access` role and scope without assigning them to users, realm defaults, or clients, and hide the scope from discovery. The copies still supply Keycloak’s `basic` scope for `sub` and `auth_time` until the approved client registrations land. Application logout acceptance requires the owner-approved registrations and logout URLs. Existing offline grants and persisted environments require a separately authorized rollout. Effective session expiry, token-family revocation, employee MFA, and application portal authorization have separate acceptance tests.
+The runtime suite validates both discovery documents and their authorization, token, JWKS and logout endpoints before sending credentials. It exercises every registered disposable callback and logout destination, signed token claims, client authentication, S256 and realm isolation. It also checks customer-only self-registration and the employee email guard. Protocol redirects are captured locally.
 
-## Transition to approved registrations
+The disposable copies read the SSO, token and offline-access policy from the source realms. The runtime suite checks 300-second access tokens with one second of tolerance for Keycloak’s separate clock reads, online refresh rotation and reuse rejection, and denial of offline access for both clients in each realm. The explicit unassigned offline role and scope prevent Keycloak 26.8.2 from creating an assignment during import.
 
-The generator rejects a fixture client ID that is already present in a source realm. As registrations land, remove their fixture definitions and have the checks consume the approved representations directly. Keep synthetic users and generate replacement confidential secrets only in the disposable copy. Retain the approved redirect allowlists to verify them directly. The test captures the authorization response before following the callback. The approved deployment source then supplies registration configuration for both static and live verification.
+Contract verification with synthetic inputs leaves application acceptance open for TIRE-234 through TIRE-237 and TIRE-242. Application owners need to confirm the real callbacks, RP-initiated logout, BFF credential and `S256` compatibility, and native link dispatch. Existing realms and offline grants require a separately authorized rollout. Effective application session expiry, token-family revocation, employee MFA and reauthentication, and application authorization have separate acceptance checks.
+
+## Dispose of a run
+
+Record the image IDs, run label, exact container and network IDs, and sanitized test results before stopping the test service and then its database. Apply the same steps after a failed startup. When authorized to remove the resources, confirm the recorded label and IDs and verify that the network has no other users. Remove only those stopped containers, then that network. Verify the private fixture parent's path and contents before deleting its three known files and the empty directories. Clear `KEYCLOAK_TEST_ORIGIN` and `KEYCLOAK_TEST_REALMS` in the test shell. Keep reusable images, volumes and dependencies.
