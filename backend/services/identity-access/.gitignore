@@ -61,6 +61,8 @@ out/
 
 ### VS Code ###
 .vscode/
+
+# Environment variables & secrets
 .env
 .env.*
 !.env.example

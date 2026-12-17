@@ -1,0 +1,78 @@
+---
+- name: Inspect Flyway history, managed ownership and privileges outside reconciliation
+  community.postgresql.postgresql_query:
+    login_host: "{{ postgres_host }}"
+    login_port: "{{ postgres_port | int }}"
+    login_user: "{{ postgres_admin_user }}"
+    login_password: "{{ postgres_admin_password }}"
+    login_db: "{{ database.name }}"
+    query:
+      - SET LOCAL search_path TO pg_catalog, pg_temp;
+      - |
+        WITH history AS (
+          SELECT c.oid, n.nspname, c.relkind, pg_get_userbyid(c.relowner) AS owner,
+                 count(*) OVER () AS copies
+          FROM pg_class c
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE c.relname = 'flyway_schema_history' AND c.relpersistence <> 't'
+        ), service_roles AS (
+          SELECT oid, rolname, rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls
+          FROM pg_roles
+          WHERE rolname IN (%(migrator)s, %(runtime)s)
+        )
+        SELECT format('%%I.flyway_schema_history: %%s', nspname, CASE
+          WHEN copies > 1 THEN 'duplicate Flyway history'
+          WHEN nspname <> %(metadata)s THEN 'unsupported Flyway history placement'
+          WHEN relkind <> 'r' THEN 'expected a Flyway history table'
+          ELSE format('unexpected Flyway history owner %%I', owner)
+        END) AS problem
+        FROM history
+        WHERE copies > 1 OR nspname <> %(metadata)s OR relkind <> 'r' OR owner <> %(migrator)s
+        UNION ALL
+        SELECT format('schema %%I: unexpected owner %%I', nspname, pg_get_userbyid(nspowner))
+        FROM pg_namespace
+        WHERE nspname IN (%(app)s, %(metadata)s) AND pg_get_userbyid(nspowner) <> current_user
+        UNION ALL
+        SELECT format('relation %%I.%%I: unexpected owner %%I', n.nspname, c.relname, pg_get_userbyid(c.relowner))
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        LEFT JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = c.oid
+          AND d.objsubid = 0 AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'
+        WHERE n.nspname = %(app)s AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+          AND pg_get_userbyid(c.relowner) <> CASE WHEN d.objid IS NULL THEN %(migrator)s ELSE current_user END
+        UNION ALL
+        -- Direct grants on managed objects are reconciled. Privileges from other roles are not.
+        SELECT format('role %%I: unexpected role membership or administrative privileges', rolname)
+        FROM service_roles r
+        WHERE rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
+          OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid)
+        UNION ALL
+        SELECT format('role %%I: unexpected grant option on schema %%I', r.rolname, n.nspname)
+        FROM service_roles r
+        CROSS JOIN pg_namespace n
+        WHERE (n.nspname = %(app)s OR (n.nspname = %(metadata)s AND r.rolname = %(migrator)s))
+          AND has_schema_privilege(r.oid, n.oid, 'USAGE WITH GRANT OPTION, CREATE WITH GRANT OPTION')
+        UNION ALL
+        -- A table-level REVOKE leaves explicit grants on Flyway history columns in place.
+        SELECT format('%%I.flyway_schema_history.%%I: unexpected column grant', h.nspname, a.attname)
+        FROM history h
+        JOIN pg_attribute a ON a.attrelid = h.oid AND a.attnum > 0 AND NOT a.attisdropped
+        CROSS JOIN LATERAL aclexplode(a.attacl) acl
+        WHERE h.nspname = %(metadata)s
+          AND (acl.grantee = 0 OR acl.grantee = (SELECT oid FROM service_roles WHERE rolname = %(runtime)s))
+        ORDER BY problem;
+    named_args:
+      app: "{{ database.schema }}"
+      metadata: "{{ database.migration_schema }}"
+      migrator: "{{ database.roles.migrator.name }}"
+      runtime: "{{ database.roles.runtime.name }}"
+  register: existing_extension_database_problems
+  changed_when: false
+  no_log: true
+
+- name: Reject unsupported state in the existing extension database
+  ansible.builtin.assert:
+    that: existing_extension_database_problems.rowcount == 0
+    fail_msg: >-
+      Existing database {{ database.name }} requires DBA review before privilege reconciliation.
+      {{ existing_extension_database_problems.query_result | map(attribute='problem') | join('; ') }}
