@@ -29,6 +29,28 @@ spring:
     init:
       mode: never
 
+  flyway:
+    enabled: true
+
+    url: ${NOTIFICATION_DB_URL}
+    user: ${NOTIFICATION_MIGRATOR_USERNAME}
+    password: ${NOTIFICATION_MIGRATOR_PASSWORD}
+
+    locations: classpath:db/migration
+
+    default-schema: flyway_metadata
+    schemas:
+      - flyway_metadata
+      - notification
+
+    table: flyway_schema_history
+    create-schemas: false
+
+    validate-on-migrate: true
+    clean-disabled: true
+    baseline-on-migrate: false
+    out-of-order: false
+
 server:
   port: 8095
 
