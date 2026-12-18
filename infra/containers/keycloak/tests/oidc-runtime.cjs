@@ -17,7 +17,7 @@ assert.ok(fixtureDirectory, 'Set KEYCLOAK_TEST_REALMS to the disposable fixture 
 const httpRelativePath = readRuntimePath(fixtureDirectory);
 
 const requireFromWeb = createRequire(join(__dirname, '../../../../apps/customer-web/package.json'));
-const { chromium } = requireFromWeb('@playwright/test');
+const { chromium, request: apiRequest } = requireFromWeb('@playwright/test');
 
 const realmNames = Object.keys(registrations);
 const issuers = Object.fromEntries(realmNames.map((realm) =>
@@ -55,7 +55,7 @@ async function withBrowser(check) {
       const withinRun = url.origin === origin && url.pathname.startsWith(`${httpRelativePath}/`);
       return withinRun ? route.continue() : route.abort();
     });
-    await check(await context.newPage(), context.request, context);
+    return await check(await context.newPage(), context.request, context);
   } catch (error) {
     if (error instanceof assert.AssertionError) throw error;
     throw new Error('Browser or HTTP operation failed; check the isolated Keycloak and Chromium setup');
@@ -95,15 +95,81 @@ async function submitForm(page, request, selector, fields, authorization) {
   return code;
 }
 
-function requestTokens(issuer, client, grant, authenticateClient) {
+async function requestTokens(issuer, client, grant, authenticateClient, context) {
   const body = new URLSearchParams({ client_id: client.clientId, ...grant });
   const headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
   if (authenticateClient) {
     headers.Authorization = `Basic ${Buffer.from(`${client.clientId}:${client.secret}`).toString('base64')}`;
   }
-  return fetch(`${issuer}/protocol/openid-connect/token`, {
+  const endpoint = `${issuer}/protocol/openid-connect/token`;
+  if (context) {
+    const reply = await context.post(endpoint, { data: body.toString(), headers, maxRedirects: 0, timeout: 10000 });
+    return { status: reply.status(), json: () => reply.json() };
+  }
+  return fetch(endpoint, {
     method: 'POST', body, headers, redirect: 'error', signal: AbortSignal.timeout(10000),
   });
+}
+
+function refresh(issuer, client, token, context) {
+  assert.ok(typeof token === 'string' && token.length > 0, 'Expected an online refresh token');
+  return requestTokens(issuer, client, { grant_type: 'refresh_token', refresh_token: token }, !client.publicClient, context);
+}
+
+async function invalidRefresh(response, message) {
+  assert.equal(response.status, 400, message);
+  const { error, error_description: reason } = await response.json();
+  assert.ok(error === 'invalid_grant', message);
+  return reason;
+}
+
+function refreshExpiry(token) {
+  // Read metadata from the unmodified token-endpoint response. Keycloak verifies the token itself.
+  const segments = token?.split('.');
+  assert.ok(segments?.length === 3, 'Expected a JWT refresh token from the disposable issuer');
+  const { exp } = JSON.parse(Buffer.from(segments[1], 'base64url'));
+  assert.ok(Number.isInteger(exp), 'Expected a numeric refresh token expiration');
+  return exp;
+}
+
+function assertRotation(previous, next) {
+  assert.ok(typeof next === 'string' && next.length > 0 && next !== previous, 'Expected a new refresh token');
+}
+
+const reuseReasons = ['Stale token', 'Maximum allowed refresh token reuse exceeded'];
+const inactiveReasons = ['Session not active', 'Client session not active', "Session doesn't have required client"];
+
+async function refreshOutcome(response, issuer, client, accountType, previous) {
+  if (response.status === 200) {
+    const { refresh_token: token } = await verifyAccessToken(response, issuer, client.clientId, accountType);
+    assertRotation(previous, token);
+    return { result: 'rotated', token };
+  }
+  const reason = await invalidRefresh(response, 'Expected a refresh rotation or a session/reuse rejection');
+  assert.ok([...reuseReasons, ...inactiveReasons].includes(reason), 'Unexpected reason for refresh rejection');
+  return { result: reason };
+}
+
+async function raceRefresh(issuer, client, token) {
+  const contexts = [];
+  try {
+    for (let index = 0; index < 2; index++) contexts.push(await apiRequest.newContext());
+    const timings = contexts.map(() => ({}));
+    const replies = await Promise.allSettled(contexts.map(async (context, index) => {
+      timings[index].start = performance.now();
+      const response = await refresh(issuer, client, token, context);
+      timings[index].end = performance.now();
+      // Read the body before closing the context, then keep the shared response interface.
+      const body = await response.json();
+      return { status: response.status, json: async () => body };
+    }));
+    assert.ok(replies.every(({ status }) => status === 'fulfilled'), 'Both concurrent refresh requests must respond');
+    const overlap = Math.min(...timings.map(({ end }) => end)) - Math.max(...timings.map(({ start }) => start));
+    assert.ok(overlap > 0, 'The independent refresh requests must be in flight together');
+    return { responses: replies.map(({ value }) => value), overlap };
+  } finally {
+    await Promise.all(contexts.map((context) => context.dispose()));
+  }
 }
 
 function redeemCode(issuer, client, authorization, code, { authenticateClient, verifier = authorization.verifier }) {
@@ -122,8 +188,10 @@ function loginFields(user) {
   return { username: user.username, password: user.credentials[0].value };
 }
 
+const totpPeriod = 30000;
+
 function currentTotpCounter() {
-  return Math.floor(Date.now() / 30000);
+  return Math.floor(Date.now() / totpPeriod);
 }
 
 function totp(seed, counter = currentTotpCounter()) {
@@ -178,7 +246,7 @@ async function verifySignedToken(token, issuer) {
   return claims;
 }
 
-async function verifyAccessToken(response, issuer, clientId, accountType) {
+async function verifyAccessToken(response, issuer, clientId, accountType, sessionDeadline) {
   assert.equal(response.status, 200, 'Expected a successful token response');
   const tokens = await response.json();
   const claims = await verifySignedToken(tokens.access_token, issuer);
@@ -190,8 +258,12 @@ async function verifyAccessToken(response, issuer, clientId, accountType) {
   assert.ok(audiences.length === 1 && audiences[0] === 'carzoneauto-api', 'Unexpected end-user API audience');
   assert.ok(Number.isInteger(claims.iat) && Number.isInteger(claims.exp) &&
     claims.iat <= now && claims.exp > now && claims.exp > claims.iat, 'Invalid token timestamps');
-  // Keycloak reads the clock separately for issuance and expiration, which can cross a second boundary.
-  assert.ok(Math.abs(claims.exp - claims.iat - 300) <= 1, 'Expected a five-minute access token lifetime');
+  if (sessionDeadline === undefined) {
+    // Keycloak reads the clock separately for issuance and expiration, which can cross a second boundary.
+    assert.ok(Math.abs(claims.exp - claims.iat - 300) <= 1, 'Expected a five-minute access token lifetime');
+  } else {
+    assert.equal(claims.exp, sessionDeadline, 'Access JWT expiration must be capped by the shortened absolute deadline');
+  }
   return tokens;
 }
 
@@ -206,7 +278,25 @@ async function verifyFreshIdToken(response, client, authorization, started) {
   assert.ok(Number.isInteger(claims.exp) && claims.exp > now &&
     Number.isInteger(claims.auth_time) && claims.auth_time >= started &&
     claims.auth_time <= now, 'ID token authentication time is outside this attempt');
-  return { authTime: claims.auth_time, refreshToken };
+  return { authTime: claims.auth_time, refreshToken, sid: claims.sid, sub: claims.sub };
+}
+
+function readSessions(admin, subject) {
+  assert.ok(typeof subject === 'string' && subject.length > 0, 'Expected a signed token subject');
+  return admin(`/users/${encodeURIComponent(subject)}/sessions`);
+}
+
+function hasIdentityCookie(cookies, issuer) {
+  return cookies.some(({ name, path, value }) =>
+    name === 'KEYCLOAK_IDENTITY' && path.startsWith(new URL(issuer).pathname) && value);
+}
+
+async function assertSilentAuthorizationDenied(issuer, client, request) {
+  const silent = authorizationRequest(issuer, client);
+  silent.url.searchParams.set('prompt', 'none');
+  const callback = protocolCallback(await request.get(silent.url.href, { maxRedirects: 0 }), silent);
+  assert.ok(['login_required', 'interaction_required'].includes(callback.searchParams.get('error')) &&
+    !callback.searchParams.has('code'), 'Silent authorization must not issue a code');
 }
 
 async function withDisposableAdmin(issuer, check) {
@@ -224,16 +314,16 @@ async function withDisposableAdmin(issuer, check) {
   assert.equal(response.status, 200, 'Disposable admin authentication failed');
   const { access_token: token } = await response.json();
   const base = `${origin}${httpRelativePath}/admin/realms/${new URL(issuer).pathname.split('/').at(-1)}`;
-  await check(async (path = '', settings) => {
+  await check(async (path = '', { method = 'GET', settings } = {}) => {
     const reply = await fetch(base + path, {
-      method: settings ? 'PUT' : 'GET',
+      method,
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: settings ? JSON.stringify(settings) : undefined,
       redirect: 'error',
       signal: AbortSignal.timeout(10000),
     });
-    assert.equal(reply.status, settings ? 204 : 200, 'Disposable realm configuration request failed');
-    if (!settings) return reply.json();
+    assert.equal(reply.status, method === 'GET' ? 200 : 204, `Disposable admin ${method} failed`);
+    if (method === 'GET') return reply.json();
   });
 }
 
@@ -339,23 +429,56 @@ for (const [index, realmName] of realmNames.entries()) {
     });
   }
 
-  test(`${realmName} TIRE-238 rotates an online refresh token and rejects reuse`, () =>
+  test(`${realmName} rotates an online refresh token, rejects ancestor reuse and checks the latest descendant`, (t) =>
     withBrowser(async (page, request) => {
       const login = await signIn(page, request, issuer, webClient, fields, employeeFixture());
       const { refresh_token: original } = await verifyAccessToken(login, issuer, webClient.clientId, accountType);
-      assert.ok(typeof original === 'string' && original.length > 0, 'Expected an online refresh token');
-
-      const grant = { grant_type: 'refresh_token', refresh_token: original };
-      const refreshed = await requestTokens(issuer, webClient, grant, true);
+      const refreshed = await refresh(issuer, webClient, original);
       const { refresh_token: replacement } =
         await verifyAccessToken(refreshed, issuer, webClient.clientId, accountType);
-      assert.ok(typeof replacement === 'string' && replacement.length > 0 && replacement !== original,
-        'Expected a new refresh token');
+      assertRotation(original, replacement);
+      const current = await refresh(issuer, webClient, replacement);
+      const { refresh_token: descendant } = await verifyAccessToken(current, issuer, webClient.clientId, accountType);
+      assertRotation(replacement, descendant);
 
-      const reuse = await requestTokens(issuer, webClient, grant, true);
-      assert.equal(reuse.status, 400, 'The used refresh token must be rejected');
-      const { error } = await reuse.json();
-      assert.ok(error === 'invalid_grant', 'Expected the used refresh token to be rejected as invalid');
+      const reuse = await invalidRefresh(await refresh(issuer, webClient, original), 'The used ancestor must be rejected');
+      assert.ok(reuseReasons.includes(reuse), 'The valid but consumed ancestor must fail the reuse check');
+      const latest = await refreshOutcome(await refresh(issuer, webClient, descendant), issuer, webClient, accountType, descendant);
+      t.diagnostic(`Ancestor rejected (${reuse}); latest descendant: ${latest.result}`);
+    }));
+
+  test(`${realmName} enforces single-use refresh across two overlapping requests`, (t) =>
+    withBrowser(async (page, request) => {
+      const login = await signIn(page, request, issuer, webClient, fields, employeeFixture());
+      const { refresh_token: original } = await verifyAccessToken(login, issuer, webClient.clientId, accountType);
+      const { responses, overlap } = await raceRefresh(issuer, webClient, original);
+      const results = await Promise.all(responses.map((response) => refreshOutcome(response, issuer, webClient, accountType, original)));
+      const issued = results.filter(({ token }) => token);
+      const followUps = [];
+      for (const { token } of issued) {
+        const { result } = await refreshOutcome(await refresh(issuer, webClient, token), issuer, webClient, accountType, token);
+        followUps.push(result);
+      }
+      t.diagnostic(`Client-observed overlap ${Math.round(overlap)}ms; responses ${responses.map(({ status }) => status).join('/')}; ` +
+        `outcomes ${results.map(({ result }) => result).join('/')}; descendant refresh ${followUps.join('/') || 'unavailable'}`);
+      assert.equal(issued.length, 1, 'At most one request may consume a refresh token, and one must succeed');
+      assert.ok(results.some(({ result }) => reuseReasons.includes(result)), 'The losing request must fail the reuse check');
+    }));
+
+  test(`${realmName} binds refresh to the original realm and client`, () =>
+    withBrowser(async (page, request) => {
+      const login = await signIn(page, request, issuer, webClient, fields, employeeFixture());
+      const { refresh_token: original } = await verifyAccessToken(login, issuer, webClient.clientId, accountType);
+      const mobileClient = clients.find(({ publicClient }) => publicClient);
+      const otherRealm = readRealm(fixtureDirectory, realmNames[1 - index]);
+      const otherWeb = otherRealm.clients.find(({ clientId }) => clientId.endsWith('-web'));
+      const wrongClient = await invalidRefresh(await refresh(issuer, mobileClient, original), 'Wrong client must reject refresh');
+      assert.ok(wrongClient === "Invalid refresh token. Token client and authorized client don't match",
+        'Expected rejection at the client binding check');
+      await invalidRefresh(await refresh(otherIssuer, otherWeb, original), 'Wrong realm must reject refresh');
+      const { refresh_token: replacement } = await verifyAccessToken(
+        await refresh(issuer, webClient, original), issuer, webClient.clientId, accountType);
+      assertRotation(original, replacement);
     }));
 
   test(`${realmName} TIRE-238 omits offline access and rejects it for both registrations`, async () => {
@@ -379,11 +502,12 @@ for (const [index, realmName] of realmNames.entries()) {
 
   for (const client of clients) {
     for (const [index, redirect] of redirects[client.clientId].postLogoutRedirectUris.entries()) {
-      test(`${client.clientId} allows registered post-logout redirect ${index + 1} and rejects unlisted destinations`, () =>
-        withBrowser(async (page, request) => {
+      test(`${client.clientId} allows registered post-logout redirect ${index + 1}, ends the session and rejects unlisted destinations`, () =>
+        withBrowser(async (page, request, context) => {
           const login = await signIn(page, request, issuer, client, fields, employeeFixture());
-          const { id_token: idToken } = await verifyAccessToken(login, issuer, client.clientId, accountType);
+          const { id_token: idToken, refresh_token: original } = await verifyAccessToken(login, issuer, client.clientId, accountType);
           assert.ok(typeof idToken === 'string' && idToken.length > 0, 'Expected a synthetic ID token');
+          assert.ok(hasIdentityCookie(await context.cookies(), issuer), 'Expected an authenticated browser session before logout');
 
           const { end_session_endpoint: endpoint } = await verifyRuntimeDiscovery(issuer);
           const state = randomBytes(24).toString('base64url');
@@ -395,12 +519,19 @@ for (const [index, realmName] of realmNames.entries()) {
             assert.equal(response.status(), 400, 'Expected Keycloak to reject an unregistered post-logout URI');
             assert.ok(!response.headers().location, 'An unregistered logout URI must not receive a redirect');
           }
+          const { refresh_token: latest } = await verifyAccessToken(
+            await refresh(issuer, client, original), issuer, client.clientId, accountType);
+          assertRotation(original, latest);
           logout.searchParams.set('post_logout_redirect_uri', redirect);
           const response = await request.get(logout.href, { maxRedirects: 0 });
           const expected = new URL(redirect);
           expected.searchParams.set('state', state);
           assert.ok(response.status() === 302 && response.headers().location === expected.href,
             'Expected Keycloak to return the synthetic logout redirect and state');
+          assert.ok(!hasIdentityCookie(await context.cookies(), issuer), 'Logout must clear the browser identity cookie');
+          const reason = await invalidRefresh(await refresh(issuer, client, latest), 'Logout must invalidate the latest refresh token');
+          assert.ok(inactiveReasons.includes(reason), 'Expected a session rejection after logout');
+          await assertSilentAuthorizationDenied(issuer, client, request);
         }));
     }
   }
@@ -424,6 +555,39 @@ for (const [index, realmName] of realmNames.entries()) {
 
 
   if (accountType === 'EMPLOYEE') {
+    test('administrator revokes only the selected employee session', () =>
+      withDisposableAdmin(issuer, async (admin) => {
+        const employeeSession = () => withBrowser(async (page, request) => {
+          const response = await signIn(page, request, issuer, webClient, fields, employeeFixture());
+          return verifyAccessToken(response, issuer, webClient.clientId, accountType);
+        });
+        const [target, employeeControl] = await Promise.all([employeeSession(), employeeSession()]);
+        const targetId = await verifySignedToken(target.id_token, issuer);
+        const controlId = await verifySignedToken(employeeControl.id_token, issuer);
+        assert.ok(targetId.sid && controlId.sid && targetId.sid !== controlId.sid, 'Expected distinct employee sessions');
+        const userSessions = async ({ sub, sid }) =>
+          (await readSessions(admin, sub)).some(({ id }) => id === sid);
+        assert.ok(await userSessions(targetId) && await userSessions(controlId), 'Both employee sessions must exist');
+
+        const customerRealm = readRealm(fixtureDirectory, 'carzoneauto-external');
+        const customerClient = customerRealm.clients.find(({ clientId }) => clientId === 'customer-web');
+        const customer = customerRealm.users.find(({ username }) => username === 'oidc-test-carzoneauto-external');
+        await withBrowser(async (page, request) => {
+          const response = await signIn(page, request, otherIssuer, customerClient, loginFields(customer));
+          const { refresh_token: customerToken } = await verifyAccessToken(response, otherIssuer, customerClient.clientId, 'CUSTOMER');
+          await admin(`/sessions/${encodeURIComponent(targetId.sid)}`, { method: 'DELETE' });
+          assert.ok(!await userSessions(targetId) && await userSessions(controlId), 'Only the targeted session must disappear');
+
+          const reason = await invalidRefresh(await refresh(issuer, webClient, target.refresh_token),
+            'The revoked session must reject refresh');
+          assert.ok(inactiveReasons.includes(reason), 'Expected a session rejection after administrator revocation');
+          const access = await verifySignedToken(target.access_token, issuer);
+          assert.ok(access.exp > Math.floor(Date.now() / 1000), 'The previously issued JWT still verifies locally before exp');
+          await verifyAccessToken(await refresh(issuer, webClient, employeeControl.refresh_token), issuer, webClient.clientId, accountType);
+          await verifyAccessToken(await refresh(otherIssuer, customerClient, customerToken), otherIssuer, customerClient.clientId, 'CUSTOMER');
+        });
+      }));
+
     test('employee MFA flow, onboarding actions, and client bindings are effective after import', () =>
       withDisposableAdmin(issuer, async (read) => {
         const realm = await read();
@@ -452,8 +616,8 @@ for (const [index, realmName] of realmNames.entries()) {
         assert.equal(serviceGrant.status, 401, 'Employee web must not issue service identity tokens');
       }));
 
-    test('unenrolled employee cannot complete authorization without proving TOTP possession', () =>
-      withBrowser(async (page, request) => {
+    test('failed and abandoned employee enrollment leaves TOTP required in a new browser', async () => {
+      await withBrowser(async (page, request) => {
         const attempt = authorizationRequest(issuer, webClient);
         await page.goto(attempt.url.href);
         await employeePassword(page, fields, enrollmentForm);
@@ -465,16 +629,27 @@ for (const [index, realmName] of realmNames.entries()) {
         assert.ok(invalid.status() === 200 && !invalid.headers().location &&
           (await invalid.text()).includes('input-error-otp-code'), 'Invalid enrollment must remain incomplete');
         assert.equal(await page.locator('#cancelTOTPBtn').count(), 0, 'Mandatory enrollment must not offer a skip');
-        // Abandon the attempt. A new browser transaction still has to enroll.
-        await page.close();
-      }));
+      });
+      await withBrowser(async (page) => {
+        await page.goto(authorizationRequest(issuer, webClient).url.href);
+        await employeePassword(page, fields, enrollmentForm);
+      });
+      await withDisposableAdmin(issuer, async (read) => {
+        const [identity] = await read(`/users?exact=true&username=${encodeURIComponent(fields.username)}`);
+        assert.ok(identity?.username === fields.username, 'Expected the disposable employee');
+        const credentials = await read(`/users/${encodeURIComponent(identity.id)}/credentials`);
+        assert.ok(credentials.some(({ type }) => type === 'password') && !credentials.some(({ type }) => type === 'otp'),
+          'Invalid and abandoned enrollment must leave no OTP credential');
+      });
+    });
 
     test('successful first TOTP enrollment completes the employee authorization', () =>
       withBrowser(async (page, request) => {
         const attempt = authorizationRequest(issuer, webClient);
         const start = Math.floor(Date.now() / 1000);
         await page.goto(attempt.url.href);
-        await employeePassword(page, fields, enrollmentForm);
+        const enrolling = runtimeRealm.users.find(({ username }) => username === 'oidc-test-enrollment-success');
+        await employeePassword(page, loginFields(enrolling), enrollmentForm);
         const seed = await page.locator('#totpSecret').inputValue();
         const code = await submitForm(page, request, enrollmentForm, {
           totp: totp(seed), totpSecret: seed, userLabel: 'Fixture device',
@@ -495,6 +670,31 @@ for (const [index, realmName] of realmNames.entries()) {
         }
       }));
 
+    test('employee cannot reuse an accepted TOTP within the same time step', () =>
+      withBrowser(async (page, request) => {
+        const employee = employeeFixture();
+        const first = authorizationRequest(issuer, webClient);
+        await page.goto(first.url.href);
+        await employeePassword(page, employee.fields, otpForm);
+        const remaining = totpPeriod - Date.now() % totpPeriod;
+        if (remaining < 15000) await delay(remaining + 1000);
+        const counter = currentTotpCounter();
+        const otp = totp(employee.seed, counter);
+        const start = Math.floor(Date.now() / 1000);
+        const code = await submitForm(page, request, otpForm, { otp }, first);
+        const response = await redeemCode(issuer, webClient, first, code, { authenticateClient: true });
+        await verifyFreshIdToken(response, webClient, first, start);
+
+        const replay = authorizationRequest(issuer, webClient);
+        await page.goto(replay.url.href);
+        await employeePassword(page, employee.fields, otpForm);
+        assert.equal(currentTotpCounter(), counter, 'The originally accepted OTP must still be in its issuing time step');
+        const denied = await postForm(page, request, otpForm, { otp }, replay);
+        assert.equal(currentTotpCounter(), counter, 'The replay response must arrive within the issuing time step');
+        assert.ok(denied.status() === 200 && !denied.headers().location &&
+          (await denied.text()).includes('Invalid authenticator code.'), 'Replay must fail at the OTP form');
+      }));
+
     for (const first of clients) {
       const second = clients.find((client) => client !== first);
       test(`${first.clientId} to ${second.clientId} requires MFA despite an existing realm cookie`, () =>
@@ -505,16 +705,11 @@ for (const [index, realmName] of realmNames.entries()) {
           const firstCode = await authenticate(page, request, initial, fields, employee);
           const firstResponse = await redeemCode(issuer, first, initial, firstCode, { authenticateClient: !first.publicClient });
           const { authTime } = await verifyFreshIdToken(firstResponse, first, initial, start);
-          assert.ok((await context.cookies()).some(({ name, path, value }) =>
-            name === 'KEYCLOAK_IDENTITY' && path.startsWith(httpRelativePath) && value),
+          assert.ok(hasIdentityCookie(await context.cookies(), issuer),
             'Expected a live employee SSO cookie in the same browser context');
 
           for (const client of [first, second]) {
-            const silent = authorizationRequest(issuer, client);
-            silent.url.searchParams.set('prompt', 'none');
-            const callback = protocolCallback(await request.get(silent.url.href, { maxRedirects: 0 }), silent);
-            assert.ok(['login_required', 'interaction_required'].includes(callback.searchParams.get('error')) &&
-              !callback.searchParams.has('code'), 'Silent authorization must not issue a code');
+            await assertSilentAuthorizationDenied(issuer, client, request);
           }
 
           const ordinary = authorizationRequest(issuer, second);
@@ -582,38 +777,85 @@ for (const [index, realmName] of realmNames.entries()) {
     }));
 
   if (accountType === 'EMPLOYEE') {
-    for (const [deadline, settings] of Object.entries({
-      idle: { ssoSessionIdleTimeout: 6, ssoSessionMaxLifespan: 43200 },
-      absolute: { ssoSessionIdleTimeout: 1800, ssoSessionMaxLifespan: 6 },
-    })) {
-      test(`Keycloak rejects employee refresh after the shortened ${deadline} deadline`, () =>
+    for (const { limit, property, seconds, refreshAt } of [
+      { limit: 'idle', property: 'ssoSessionIdleTimeout', seconds: 8, refreshAt: [4, 8, 12] },
+      { limit: 'absolute', property: 'ssoSessionMaxLifespan', seconds: 12, refreshAt: [2, 4, 6, 8, 10] },
+    ]) {
+      test(`Keycloak enforces the shortened employee ${limit} deadline and requires fresh MFA afterward`, (t) =>
         withDisposableAdmin(issuer, async (configure) => {
           const original = await configure();
+          // This separate session starts under the original policy. Keep its first refresh token
+          // unused so we can exercise server-side session expiry while that JWT is still active.
+          const prior = await withBrowser(async (page, request) => {
+            const login = await signIn(page, request, issuer, webClient, fields, employeeFixture());
+            return verifyAccessToken(login, issuer, webClient.clientId, accountType);
+          });
           try {
-            await configure('', settings);
+            await configure('', { method: 'PUT', settings: { [property]: seconds } });
+            const effective = await configure();
+            assert.equal(effective[property], seconds, 'The test must use the shortened policy');
+            assert.equal(effective.accessTokenLifespan, 300, 'The configured access token lifetime must stay at five minutes');
+            const otherProperty = limit === 'idle' ? 'ssoSessionMaxLifespan' : 'ssoSessionIdleTimeout';
+            assert.equal(effective[otherProperty], original[otherProperty], 'Only one limit may change in this scenario');
             await withBrowser(async (page, request) => {
+              const employee = employeeFixture();
               const attempt = authorizationRequest(issuer, webClient);
               const started = Math.floor(Date.now() / 1000);
-              const code = await authenticate(page, request, attempt, fields, employeeFixture());
+              const code = await authenticate(page, request, attempt, fields, employee);
               const login = await redeemCode(issuer, webClient, attempt, code, { authenticateClient: true });
-              const { refreshToken } = await verifyFreshIdToken(login, webClient, attempt, started);
-              const refresh = (token) => requestTokens(issuer, webClient, {
-                grant_type: 'refresh_token', refresh_token: token,
-              }, true);
-              const beforeDeadline = await refresh(refreshToken);
-              assert.equal(beforeDeadline.status, 200, 'Expected refresh before the shortened deadline');
-              const { refresh_token: replacement } = await beforeDeadline.json();
-              assert.ok(replacement, 'Expected a rotated online refresh token');
-              await delay(7000);
-              const afterDeadline = await refresh(replacement);
-              assert.equal(afterDeadline.status, 400, 'Expected refresh rejection after the Keycloak deadline');
-              assert.ok((await afterDeadline.json()).error === 'invalid_grant', 'Expected invalid_grant after expiry');
+              const { authTime, refreshToken, sid, sub } = await verifyFreshIdToken(login.clone(), webClient, attempt, started);
+              const session = async () => (await readSessions(configure, sub)).find(({ id }) => id === sid);
+              const initial = await session();
+              assert.ok(Number.isInteger(initial?.start) && Number.isInteger(initial?.lastAccess),
+                'Expected session start and last access from Keycloak');
+              const accessDeadline = limit === 'absolute' ? initial.start / 1000 + seconds : undefined;
+              await verifyAccessToken(login, issuer, webClient.clientId, accountType, accessDeadline);
+              let current = refreshToken;
+              for (const offset of refreshAt) {
+                await delay(Math.max(0, initial.start + offset * 1000 + 200 - Date.now()));
+                const response = await refresh(issuer, webClient, current);
+                const { refresh_token: next } = await verifyAccessToken(response, issuer, webClient.clientId, accountType, accessDeadline);
+                assertRotation(current, next);
+                current = next;
+              }
+              const active = await session();
+              assert.ok(active?.start === initial.start && active.lastAccess >= initial.start + refreshAt.at(-1) * 1000,
+                'Refresh activity must advance Keycloak last access while keeping the same session start');
+
+              const deadline = (limit === 'idle' ? active.lastAccess : initial.start) + seconds * 1000;
+              const exp = refreshExpiry(current);
+              await delay(Math.max(0, deadline + 1000 - Date.now()));
+              const after = Date.now();
+              assert.ok(after >= deadline && after <= deadline + 4000, 'Probe must be within four seconds after the deadline');
+              const reason = await invalidRefresh(await refresh(issuer, webClient, current), 'Expected refresh rejection after expiry');
+              if (reason === 'Token is not active') {
+                assert.ok(Math.abs(exp * 1000 - deadline) <= 1000 && exp * 1000 <= after,
+                  'Refresh JWT expiration must correspond to the configured session deadline');
+              } else {
+                assert.ok(inactiveReasons.includes(reason), 'Expected session expiry rather than token reuse');
+              }
+              assert.ok(refreshExpiry(prior.refresh_token) > Math.floor(Date.now() / 1000),
+                'The unused control refresh JWT must still be within its original lifetime');
+              const controlReason = await invalidRefresh(await refresh(issuer, webClient, prior.refresh_token),
+                'The older session must expire under the shortened policy');
+              assert.ok(inactiveReasons.includes(controlReason), 'An unexpired, unused JWT must fail the server-side session check');
+              t.diagnostic(`${limit} ${seconds}s; last refresh at +${(active.lastAccess - initial.start) / 1000}s; ` +
+                `denial at +${Math.floor((after - initial.start) / 1000)}s (${reason}); unexpired control JWT: ${controlReason}`);
+
+              await assertSilentAuthorizationDenied(issuer, webClient, request);
+              const reauth = authorizationRequest(issuer, webClient);
+              reauth.url.searchParams.set('prompt', 'login');
+              reauth.url.searchParams.set('max_age', '0');
+              const reauthStarted = Math.floor(Date.now() / 1000);
+              const freshCode = await authenticate(page, request, reauth, fields, employee);
+              const freshLogin = await redeemCode(issuer, webClient, reauth, freshCode, { authenticateClient: true });
+              const fresh = await verifyFreshIdToken(freshLogin, webClient, reauth, reauthStarted);
+              assert.ok(fresh.authTime > authTime && fresh.sid && fresh.sid !== sid,
+                'Interactive password and OTP must create a fresh session and advance auth_time');
             });
           } finally {
-            await configure('', {
-              ssoSessionIdleTimeout: original.ssoSessionIdleTimeout,
-              ssoSessionMaxLifespan: original.ssoSessionMaxLifespan,
-            });
+            await configure('', { method: 'PUT', settings: { [property]: original[property] } });
+            assert.equal((await configure())[property], original[property], 'The original test realm policy must be restored');
           }
         }));
     }

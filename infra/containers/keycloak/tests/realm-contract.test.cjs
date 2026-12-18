@@ -181,9 +181,13 @@ test('disposable identities and web credentials are generated independently per 
   const secrets = [];
   for (let run = 0; run < 2; run++) {
     for (const realm of buildRuntimeRealms()) {
-      const [newUser, ...enrolled] = realm.users;
-      assert.equal(newUser.credentials.length, 1);
-      assert.equal(enrolled.length > 0, realm.realm === 'carzoneauto-internal');
+      const employees = realm.realm === 'carzoneauto-internal';
+      const enrolled = realm.users.filter(({ credentials }) => credentials[1]?.type === 'otp');
+      const unenrolled = realm.users.filter(({ credentials }) => credentials.length === 1);
+      assert.equal(enrolled.length > 0, employees);
+      assert.equal(unenrolled.length, employees ? 2 : 1);
+      assert.equal(enrolled.length + unenrolled.length, realm.users.length);
+      assert.equal(new Set(realm.users.map(({ username }) => username)).size, realm.users.length);
       for (const user of realm.users) {
         assert.ok(user.email.endsWith('@example.invalid'));
         secrets.push(user.credentials[0].value);
