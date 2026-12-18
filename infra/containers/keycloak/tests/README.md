@@ -101,6 +101,8 @@ $networkId = docker network create --label $label $net
 if ($LASTEXITCODE -ne 0) { throw 'Network creation failed' }
 
 $env:POSTGRES_PASSWORD = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+$env:KEYCLOAK_TEST_ADMIN_PASSWORD = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+$env:KC_BOOTSTRAP_ADMIN_PASSWORD = $env:KEYCLOAK_TEST_ADMIN_PASSWORD
 try {
   $dbId = docker run -d --name $db --label $label --network $net `
     --tmpfs '/var/lib/postgresql/data:rw,size=384m' `
@@ -117,13 +119,14 @@ try {
   $kcId = docker run -d --name $keycloak --label $label --network $net `
     -p "127.0.0.1:${hostPort}:8080" -e KC_DB_PASSWORD -e KC_DB_USERNAME=keycloak `
     -e "KC_DB_URL=jdbc:postgresql://${db}:5432/keycloak" `
+    -e KC_BOOTSTRAP_ADMIN_USERNAME=oidc-fixture-admin -e KC_BOOTSTRAP_ADMIN_PASSWORD `
     --mount "type=bind,source=$external,target=/opt/keycloak/data/import/carzoneauto-external-realm.json,readonly" `
     --mount "type=bind,source=$internal,target=/opt/keycloak/data/import/carzoneauto-internal-realm.json,readonly" `
     $kcImage start --db=postgres --http-enabled=true --import-realm `
     "--http-relative-path=$runPath" "--hostname=$env:KEYCLOAK_TEST_ORIGIN$runPath"
   if ($LASTEXITCODE -ne 0) { throw 'Keycloak startup failed' }
 } finally {
-  Remove-Item Env:POSTGRES_PASSWORD, Env:KC_DB_PASSWORD -ErrorAction SilentlyContinue
+  Remove-Item Env:POSTGRES_PASSWORD, Env:KC_DB_PASSWORD, Env:KC_BOOTSTRAP_ADMIN_PASSWORD -ErrorAction SilentlyContinue
 }
 
 foreach ($realm in @('carzoneauto-external', 'carzoneauto-internal')) {
@@ -140,8 +143,12 @@ foreach ($realm in @('carzoneauto-external', 'carzoneauto-internal')) {
   }
   if (!$ready) { throw "Discovery readiness timed out for $realm" }
 }
-node --test infra/containers/keycloak/tests/oidc-runtime.cjs
-if ($LASTEXITCODE -ne 0) { throw 'Disposable OIDC verification failed' }
+try {
+  node --test infra/containers/keycloak/tests/oidc-runtime.cjs
+  if ($LASTEXITCODE -ne 0) { throw 'Disposable OIDC verification failed' }
+} finally {
+  Remove-Item Env:KEYCLOAK_TEST_ADMIN_PASSWORD -ErrorAction SilentlyContinue
+}
 ```
 
 The run-specific HTTP path changes a build-time option. The original `--optimized` startup failed because the supplied path differed from the persisted one. The second startup omitted `--db=postgres` and selected the wrong JDBC driver. Use the command above to let Keycloak rebuild for the path and select PostgreSQL explicitly.
@@ -150,7 +157,18 @@ The runtime suite validates both discovery documents and their authorization, to
 
 The disposable copies read the SSO, token and offline-access policy from the source realms. The runtime suite checks 300-second access tokens with one second of tolerance for Keycloak’s separate clock reads, online refresh rotation and reuse rejection, and denial of offline access for both clients in each realm. The explicit unassigned offline role and scope prevent Keycloak 26.8.2 from creating an assignment during import.
 
-Contract verification with synthetic inputs leaves application acceptance open for TIRE-234 through TIRE-237 and TIRE-242. Application owners need to confirm the real callbacks, RP-initiated logout, BFF credential and `S256` compatibility, and native link dispatch. Existing realms and offline grants require a separately authorized rollout. Effective application session expiry, token-family revocation, employee MFA and reauthentication, and application authorization have separate acceptance checks.
+The internal realm uses its own browser flow with required password and OTP on every new authorization. The
+stock Keycloak action registry supplies `CONFIGURE_TOTP`, `VERIFY_EMAIL` and `UPDATE_PASSWORD`. The harness
+uses a disposable master bootstrap admin for effective configuration read-back and temporarily shortens one
+internal SSO limit at a time for the expiry checks. Run these tests only against the freshly imported disposable
+database. The enrollment checks exercise Keycloak's native form, and the other employee cases use independently
+generated synthetic OTP credentials so the tests can leave OTP replay protection enabled. The cookie and client
+switch tests require the same browser context and verify signed ID-token `auth_time` on forced reauthentication.
+
+Contract verification with synthetic inputs leaves application acceptance open for TIRE-234 through TIRE-237 and TIRE-242. Application owners need to confirm the real callbacks, RP-initiated logout, BFF credential and `S256` compatibility, and native link dispatch. Existing realms and offline grants require a separately authorized rollout. The Keycloak tests leave persisted-realm migration, existing sessions, recovery and factor removal, application
+callback freshness, web BFF timeouts and concurrent refresh, mobile API activity enforcement, and token-family
+revocation open. A successful refresh before the shortened realm deadline and a denial afterward establish
+Keycloak refresh behavior. They provide no evidence about authorization of a bearer token at an application API.
 
 ## Dispose of a run
 

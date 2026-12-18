@@ -15,20 +15,33 @@ function buildRuntimeRealms() {
     CUSTOMER_WEB_OIDC_CLIENT_SECRET: randomCredential(),
     EMPLOYEE_WEB_OIDC_CLIENT_SECRET: randomCredential(),
   });
+  const createUser = (username, extraCredentials = []) => ({
+    username,
+    email: username + '@example.invalid',
+    firstName: 'OIDC',
+    lastName: 'Fixture',
+    enabled: true,
+    emailVerified: true,
+    credentials: [{ type: 'password', value: randomCredential(), temporary: false }, ...extraCredentials],
+  });
+
   return realms.map((realm) => {
     const username = 'oidc-test-' + realm.realm;
-    return {
-      ...realm,
-      users: [{
-        username,
-        email: username + '@example.invalid',
-        firstName: 'OIDC',
-        lastName: 'Fixture',
-        enabled: true,
-        emailVerified: true,
-        credentials: [{ type: 'password', value: randomCredential(), temporary: false }],
-      }],
-    };
+    const users = [createUser(username)];
+    if (realm.realm === 'carzoneauto-internal') {
+      // Separate synthetic users let independent scenarios run without relaxing OTP replay protection.
+      for (let index = 0; index < 24; index++) {
+        users.push(createUser(`oidc-test-enrolled-${index}`, [{
+          type: 'otp',
+          userLabel: 'Disposable authenticator',
+          secretData: JSON.stringify({ value: randomCredential() }),
+          credentialData: JSON.stringify({
+            subType: 'totp', digits: 6, counter: 0, period: 30, algorithm: 'HmacSHA1',
+          }),
+        }]));
+      }
+    }
+    return { ...realm, users };
   });
 }
 

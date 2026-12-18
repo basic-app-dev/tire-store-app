@@ -1,8 +1,9 @@
 const assert = require('node:assert/strict');
-const { createHash, createPublicKey, randomBytes, verify } = require('node:crypto');
+const { createHash, createHmac, createPublicKey, randomBytes, verify } = require('node:crypto');
 const { createRequire } = require('node:module');
 const { join } = require('node:path');
 const { before, test } = require('node:test');
+const { setTimeout: delay } = require('node:timers/promises');
 
 const { readRealm, readRuntimePath, verifyRuntimeDiscovery } = require('./prepare-runtime-realms.cjs');
 const registrations = require('../oidc-client-registrations.json');
@@ -29,6 +30,7 @@ before(async () => {
 function authorizationRequest(issuer, client, redirect = client.redirectUris[0]) {
   const verifier = randomBytes(32).toString('base64url');
   const state = randomBytes(24).toString('base64url');
+  const nonce = randomBytes(24).toString('base64url');
   const url = new URL(`${issuer}/protocol/openid-connect/auth`);
   url.search = new URLSearchParams({
     response_type: 'code',
@@ -36,10 +38,11 @@ function authorizationRequest(issuer, client, redirect = client.redirectUris[0])
     client_id: client.clientId,
     redirect_uri: redirect,
     state,
+    nonce,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',
   });
-  return { issuer, url, verifier, state, redirect };
+  return { issuer, url, verifier, state, nonce, redirect };
 }
 
 async function withBrowser(check) {
@@ -52,7 +55,7 @@ async function withBrowser(check) {
       const withinRun = url.origin === origin && url.pathname.startsWith(`${httpRelativePath}/`);
       return withinRun ? route.continue() : route.abort();
     });
-    await check(await context.newPage(), context.request);
+    await check(await context.newPage(), context.request, context);
   } catch (error) {
     if (error instanceof assert.AssertionError) throw error;
     throw new Error('Browser or HTTP operation failed; check the isolated Keycloak and Chromium setup');
@@ -71,15 +74,22 @@ async function postForm(page, request, selector, fields, authorization) {
   return request.post(action.href, { form: fields, maxRedirects: 0 });
 }
 
+function protocolCallback(reply, authorization) {
+  const location = reply.headers().location;
+  assert.ok(location, 'Expected an OIDC callback');
+  const callback = new URL(location);
+  const destination = new URL(callback);
+  destination.search = '';
+  assert.ok(destination.href === authorization.redirect &&
+    callback.searchParams.get('state') === authorization.state, 'Unexpected OIDC callback or state');
+  return callback;
+}
+
 async function submitForm(page, request, selector, fields, authorization) {
   const reply = await postForm(page, request, selector, fields, authorization);
   const location = reply.headers().location;
   assert.ok(location, `Keycloak did not return a callback from ${selector} (HTTP ${reply.status()})`);
-  const callback = new URL(location);
-  const reference = new URL(authorization.redirect);
-  assert.ok(callback.protocol === reference.protocol && callback.host === reference.host &&
-    callback.pathname === reference.pathname, 'Unexpected callback URI');
-  assert.ok(callback.searchParams.get('state') === authorization.state, 'Callback state mismatch');
+  const callback = protocolCallback(reply, authorization);
   const code = callback.searchParams.get('code');
   assert.ok(code && !callback.searchParams.has('error'), 'Callback was missing an authorization code');
   return code;
@@ -103,18 +113,54 @@ function redeemCode(issuer, client, authorization, code, { authenticateClient, v
   }, authenticateClient);
 }
 
-async function signIn(page, request, issuer, client, fields, redirect) {
-  const authorization = authorizationRequest(issuer, client, redirect);
+
+const passwordForm = '#kc-form-login';
+const otpForm = '#kc-otp-login-form';
+const enrollmentForm = '#kc-totp-settings-form';
+
+function loginFields(user) {
+  return { username: user.username, password: user.credentials[0].value };
+}
+
+function currentTotpCounter() {
+  return Math.floor(Date.now() / 30000);
+}
+
+function totp(seed, counter = currentTotpCounter()) {
+  const input = Buffer.alloc(8);
+  input.writeBigUInt64BE(BigInt(counter));
+  const hash = createHmac('sha1', seed).update(input).digest();
+  const offset = hash[hash.length - 1] & 15;
+  return String((hash.readUInt32BE(offset) & 0x7fffffff) % 1000000).padStart(6, '0');
+}
+
+async function employeePassword(page, fields, nextForm) {
+  await page.locator(`${passwordForm} [name=username]`).fill(fields.username);
+  await page.locator(`${passwordForm} [name=password]`).fill(fields.password);
+  await page.locator(passwordForm).evaluate((form) => form.requestSubmit());
+  await page.locator(nextForm).waitFor({ timeout: 10000 }).catch(() => {
+    assert.fail(`Password submission did not reach ${nextForm}`);
+  });
+}
+
+async function authenticate(page, request, authorization, fields, employee) {
   await page.goto(authorization.url.href);
-  const code = await submitForm(page, request, '#kc-form-login', fields, authorization);
+  if (!employee) return submitForm(page, request, passwordForm, fields, authorization);
+
+  await employeePassword(page, employee.fields, otpForm);
+  const counter = Math.max(currentTotpCounter(), employee.lastCounter + 1);
+  employee.lastCounter = counter;
+  return submitForm(page, request, otpForm, { otp: totp(employee.seed, counter) }, authorization);
+}
+
+async function signIn(page, request, issuer, client, fields, employee, redirect) {
+  const authorization = authorizationRequest(issuer, client, redirect);
+  const code = await authenticate(page, request, authorization, fields, employee);
   return redeemCode(issuer, client, authorization, code, { authenticateClient: !client.publicClient });
 }
 
-async function verifyAccessToken(response, issuer, clientId, accountType) {
-  assert.equal(response.status, 200, 'Expected a successful token response');
-  const tokens = await response.json();
-  const { access_token: token } = tokens;
-  assert.ok(typeof token === 'string' && token.split('.').length === 3, 'Expected a signed access token');
+async function verifySignedToken(token, issuer) {
+  assert.ok(typeof token === 'string' && token.split('.').length === 3, 'Expected a signed JWT');
   const [header, payload, signature] = token.split('.');
   const { alg, kid } = JSON.parse(Buffer.from(header, 'base64url'));
   const jwks = await fetch(`${issuer}/protocol/openid-connect/certs`, {
@@ -128,6 +174,14 @@ async function verifyAccessToken(response, issuer, clientId, accountType) {
     createPublicKey({ key, format: 'jwk' }), Buffer.from(signature, 'base64url')), 'Invalid token signature');
 
   const claims = JSON.parse(Buffer.from(payload, 'base64url'));
+  assert.ok(claims.iss === issuer, 'Unexpected token issuer');
+  return claims;
+}
+
+async function verifyAccessToken(response, issuer, clientId, accountType) {
+  assert.equal(response.status, 200, 'Expected a successful token response');
+  const tokens = await response.json();
+  const claims = await verifySignedToken(tokens.access_token, issuer);
   const now = Math.floor(Date.now() / 1000);
   assert.ok(claims.iss === issuer && claims.azp === clientId, 'Issuer or authorized party mismatch');
   assert.ok(typeof claims.sub === 'string' && claims.sub.length > 0, 'Missing subject');
@@ -141,6 +195,48 @@ async function verifyAccessToken(response, issuer, clientId, accountType) {
   return tokens;
 }
 
+
+async function verifyFreshIdToken(response, client, authorization, started) {
+  assert.equal(response.status, 200, 'Expected an authenticated token response');
+  const { id_token: token, refresh_token: refreshToken } = await response.json();
+  const claims = await verifySignedToken(token, authorization.issuer);
+  const now = Math.floor(Date.now() / 1000);
+  assert.ok(claims.aud === client.clientId && claims.azp === client.clientId &&
+    claims.nonce === authorization.nonce, 'ID token is not bound to the authorization attempt');
+  assert.ok(Number.isInteger(claims.exp) && claims.exp > now &&
+    Number.isInteger(claims.auth_time) && claims.auth_time >= started &&
+    claims.auth_time <= now, 'ID token authentication time is outside this attempt');
+  return { authTime: claims.auth_time, refreshToken };
+}
+
+async function withDisposableAdmin(issuer, check) {
+  const password = process.env.KEYCLOAK_TEST_ADMIN_PASSWORD;
+  assert.ok(password?.length >= 32, 'Use the disposable master bootstrap admin for runtime read-back');
+  const master = `${origin}${httpRelativePath}/realms/master/protocol/openid-connect/token`;
+  const response = await fetch(master, {
+    method: 'POST',
+    body: new URLSearchParams({
+      grant_type: 'password', client_id: 'admin-cli', username: 'oidc-fixture-admin', password,
+    }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(10000),
+  });
+  assert.equal(response.status, 200, 'Disposable admin authentication failed');
+  const { access_token: token } = await response.json();
+  const base = `${origin}${httpRelativePath}/admin/realms/${new URL(issuer).pathname.split('/').at(-1)}`;
+  await check(async (path = '', settings) => {
+    const reply = await fetch(base + path, {
+      method: settings ? 'PUT' : 'GET',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: settings ? JSON.stringify(settings) : undefined,
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+    });
+    assert.equal(reply.status, settings ? 204 : 200, 'Disposable realm configuration request failed');
+    if (!settings) return reply.json();
+  });
+}
+
 for (const [index, realmName] of realmNames.entries()) {
   const issuer = issuers[realmName];
   const otherIssuer = issuers[realmNames[1 - index]];
@@ -148,7 +244,15 @@ for (const [index, realmName] of realmNames.entries()) {
   const runtimeRealm = readRealm(fixtureDirectory, realmName);
   const user = runtimeRealm.users.find(({ username }) => username === `oidc-test-${realmName}`);
   assert.ok(user?.email.endsWith('@example.invalid'), 'Expected a generated fixture identity');
-  const fields = { username: user.username, password: user.credentials[0].value };
+  const fields = loginFields(user);
+  const enrolledUsers = runtimeRealm.users.filter(({ credentials }) => credentials[1]?.type === 'otp');
+  let nextEmployee = 0;
+  function employeeFixture() {
+    if (accountType === 'CUSTOMER') return undefined;
+    const employee = enrolledUsers[nextEmployee++];
+    assert.ok(employee, 'Expected an unused enrolled employee fixture');
+    return { fields: loginFields(employee), seed: JSON.parse(employee.credentials[1].secretData).value, lastCounter: -1 };
+  }
 
   const clients = registrations[realmName].map(({ clientId }) => {
     const client = runtimeRealm.clients.find((client) => client.clientId === clientId);
@@ -163,7 +267,7 @@ for (const [index, realmName] of realmNames.entries()) {
     for (const [index, redirect] of client.redirectUris.entries()) {
       test(`${client.clientId} issues a signed, classified access token via callback ${index + 1}`, () =>
         withBrowser(async (page, request) => {
-          const response = await signIn(page, request, issuer, client, fields, redirect);
+          const response = await signIn(page, request, issuer, client, fields, employeeFixture(), redirect);
           await verifyAccessToken(response, issuer, client.clientId, accountType);
         }));
     }
@@ -194,8 +298,7 @@ for (const [index, realmName] of realmNames.entries()) {
       test(`${client.clientId} rejects PKCE token redemption when the verifier is ${proof}`, () =>
         withBrowser(async (page, request) => {
           const authorization = authorizationRequest(issuer, client);
-          await page.goto(authorization.url.href);
-          const code = await submitForm(page, request, '#kc-form-login', fields, authorization);
+          const code = await authenticate(page, request, authorization, fields, employeeFixture());
           const response = await redeemCode(issuer, client, authorization, code, {
             authenticateClient: !client.publicClient,
             verifier: proof === 'missing' ? null : randomBytes(32).toString('base64url'),
@@ -210,8 +313,7 @@ for (const [index, realmName] of realmNames.entries()) {
       test(`${client.clientId} requires client authentication even with a valid PKCE verifier`, () =>
         withBrowser(async (page, request) => {
           const authorization = authorizationRequest(issuer, client);
-          await page.goto(authorization.url.href);
-          const code = await submitForm(page, request, '#kc-form-login', fields, authorization);
+          const code = await authenticate(page, request, authorization, fields, employeeFixture());
           const response = await redeemCode(issuer, client, authorization, code, { authenticateClient: false });
           const { error } = await response.json();
           assert.ok(response.status === 401 && error === 'unauthorized_client',
@@ -239,7 +341,7 @@ for (const [index, realmName] of realmNames.entries()) {
 
   test(`${realmName} TIRE-238 rotates an online refresh token and rejects reuse`, () =>
     withBrowser(async (page, request) => {
-      const login = await signIn(page, request, issuer, webClient, fields);
+      const login = await signIn(page, request, issuer, webClient, fields, employeeFixture());
       const { refresh_token: original } = await verifyAccessToken(login, issuer, webClient.clientId, accountType);
       assert.ok(typeof original === 'string' && original.length > 0, 'Expected an online refresh token');
 
@@ -279,7 +381,7 @@ for (const [index, realmName] of realmNames.entries()) {
     for (const [index, redirect] of redirects[client.clientId].postLogoutRedirectUris.entries()) {
       test(`${client.clientId} allows registered post-logout redirect ${index + 1} and rejects unlisted destinations`, () =>
         withBrowser(async (page, request) => {
-          const login = await signIn(page, request, issuer, client, fields);
+          const login = await signIn(page, request, issuer, client, fields, employeeFixture());
           const { id_token: idToken } = await verifyAccessToken(login, issuer, client.clientId, accountType);
           assert.ok(typeof idToken === 'string' && idToken.length > 0, 'Expected a synthetic ID token');
 
@@ -303,12 +405,13 @@ for (const [index, realmName] of realmNames.entries()) {
     }
   }
 
-  test(`${realmName} rejects the other realm's identity at its own portal`, () =>
-    withBrowser(async (page, request) => {
+  for (const portal of clients) {
+    test(`${portal.clientId} rejects the other realm's identity`, () =>
+      withBrowser(async (page, request) => {
       const otherRealm = readRealm(fixtureDirectory, realmNames[1 - index]);
       const otherUser = otherRealm.users.find(({ username }) => username === `oidc-test-${otherRealm.realm}`);
       assert.ok(otherUser?.email.endsWith('@example.invalid'), 'Expected a generated fixture identity');
-      const authorization = authorizationRequest(issuer, webClient);
+      const authorization = authorizationRequest(issuer, portal);
       await page.goto(authorization.url.href);
       const response = await postForm(page, request, '#kc-form-login', {
         username: otherUser.username, password: otherUser.credentials[0].value,
@@ -316,7 +419,122 @@ for (const [index, realmName] of realmNames.entries()) {
       assert.equal(response.status(), 200, 'Expected the login form to be shown again');
       assert.ok(!response.headers().location && (await response.text()).includes('Invalid username or password.'),
         'The other realm identity must not receive an authorization redirect');
-    }));
+      }));
+  }
+
+
+  if (accountType === 'EMPLOYEE') {
+    test('employee MFA flow, onboarding actions, and client bindings are effective after import', () =>
+      withDisposableAdmin(issuer, async (read) => {
+        const realm = await read();
+        assert.equal(realm.browserFlow, 'employee-browser-mfa');
+        assert.equal(realm.resetPasswordAllowed, false);
+        assert.equal(realm.ssoSessionIdleTimeout, 1800);
+        assert.equal(realm.ssoSessionMaxLifespan, 43200);
+        const executions = await read('/authentication/flows/employee-browser-mfa/executions');
+        assert.deepEqual(executions.map(({ providerId, requirement }) => [providerId, requirement]), [
+          ['auth-username-password-form', 'REQUIRED'],
+          ['auth-otp-form', 'REQUIRED'],
+        ]);
+        const actions = await read('/authentication/required-actions');
+        for (const alias of ['CONFIGURE_TOTP', 'VERIFY_EMAIL', 'UPDATE_PASSWORD']) {
+          assert.ok(actions.some((action) => action.alias === alias && action.providerId === alias && action.enabled),
+            `Missing required action ${alias}`);
+        }
+        for (const client of clients) {
+          const [liveClient] = await read('/clients?clientId=' + client.clientId);
+          assert.ok(liveClient?.clientId === client.clientId &&
+            !liveClient.authenticationFlowBindingOverrides?.browser &&
+            !liveClient.serviceAccountsEnabled && !liveClient.directAccessGrantsEnabled,
+            'Employee frontend client must use the realm browser flow with interactive grants only');
+        }
+        const serviceGrant = await requestTokens(issuer, webClient, { grant_type: 'client_credentials' }, true);
+        assert.equal(serviceGrant.status, 401, 'Employee web must not issue service identity tokens');
+      }));
+
+    test('unenrolled employee cannot complete authorization without proving TOTP possession', () =>
+      withBrowser(async (page, request) => {
+        const attempt = authorizationRequest(issuer, webClient);
+        await page.goto(attempt.url.href);
+        await employeePassword(page, fields, enrollmentForm);
+        const seed = await page.locator('#totpSecret').inputValue();
+        assert.ok(seed.length > 0, 'Expected Keycloak-generated enrollment material');
+        const invalid = await postForm(page, request, enrollmentForm, {
+          totp: 'invalid', totpSecret: seed, userLabel: 'Fixture device',
+        }, attempt);
+        assert.ok(invalid.status() === 200 && !invalid.headers().location &&
+          (await invalid.text()).includes('input-error-otp-code'), 'Invalid enrollment must remain incomplete');
+        assert.equal(await page.locator('#cancelTOTPBtn').count(), 0, 'Mandatory enrollment must not offer a skip');
+        // Abandon the attempt. A new browser transaction still has to enroll.
+        await page.close();
+      }));
+
+    test('successful first TOTP enrollment completes the employee authorization', () =>
+      withBrowser(async (page, request) => {
+        const attempt = authorizationRequest(issuer, webClient);
+        const start = Math.floor(Date.now() / 1000);
+        await page.goto(attempt.url.href);
+        await employeePassword(page, fields, enrollmentForm);
+        const seed = await page.locator('#totpSecret').inputValue();
+        const code = await submitForm(page, request, enrollmentForm, {
+          totp: totp(seed), totpSecret: seed, userLabel: 'Fixture device',
+        }, attempt);
+        const response = await redeemCode(issuer, webClient, attempt, code, { authenticateClient: true });
+        await verifyFreshIdToken(response, webClient, attempt, start);
+      }));
+
+    test('enrolled employee gets no callback after omitted or invalid OTP', () =>
+      withBrowser(async (page, request) => {
+        const employee = employeeFixture();
+        for (const fields of [{}, { otp: 'invalid' }]) {
+          const attempt = authorizationRequest(issuer, webClient);
+          await page.goto(attempt.url.href);
+          await employeePassword(page, employee.fields, otpForm);
+          const denied = await postForm(page, request, otpForm, fields, attempt);
+          assert.ok(denied.status() === 200 && !denied.headers().location, 'OTP denial must not issue a callback');
+        }
+      }));
+
+    for (const first of clients) {
+      const second = clients.find((client) => client !== first);
+      test(`${first.clientId} to ${second.clientId} requires MFA despite an existing realm cookie`, () =>
+        withBrowser(async (page, request, context) => {
+          const employee = employeeFixture();
+          const initial = authorizationRequest(issuer, first);
+          const start = Math.floor(Date.now() / 1000);
+          const firstCode = await authenticate(page, request, initial, fields, employee);
+          const firstResponse = await redeemCode(issuer, first, initial, firstCode, { authenticateClient: !first.publicClient });
+          const { authTime } = await verifyFreshIdToken(firstResponse, first, initial, start);
+          assert.ok((await context.cookies()).some(({ name, path, value }) =>
+            name === 'KEYCLOAK_IDENTITY' && path.startsWith(httpRelativePath) && value),
+            'Expected a live employee SSO cookie in the same browser context');
+
+          for (const client of [first, second]) {
+            const silent = authorizationRequest(issuer, client);
+            silent.url.searchParams.set('prompt', 'none');
+            const callback = protocolCallback(await request.get(silent.url.href, { maxRedirects: 0 }), silent);
+            assert.ok(['login_required', 'interaction_required'].includes(callback.searchParams.get('error')) &&
+              !callback.searchParams.has('code'), 'Silent authorization must not issue a code');
+          }
+
+          const ordinary = authorizationRequest(issuer, second);
+          await page.goto(ordinary.url.href);
+          assert.equal(await page.locator(passwordForm).count(), 1, 'Ordinary cross-client authorization must ask for password');
+          await employeePassword(page, employee.fields, otpForm);
+
+          // Ensure the new attempt is distinguishable from the previous authentication in whole seconds.
+          if (Math.floor(Date.now() / 1000) === authTime) await delay(1100);
+          const forcedStart = Math.floor(Date.now() / 1000);
+          const forced = authorizationRequest(issuer, second);
+          forced.url.searchParams.set('prompt', 'login');
+          forced.url.searchParams.set('max_age', '0');
+          const forcedCode = await authenticate(page, request, forced, fields, employee);
+          const response = await redeemCode(issuer, second, forced, forcedCode, { authenticateClient: !second.publicClient });
+          const reauthenticated = await verifyFreshIdToken(response, second, forced, forcedStart);
+          assert.ok(reauthenticated.authTime > authTime, 'Reauthentication must advance auth_time');
+        }));
+    }
+  }
 
   test(`${realmName} exposes self-registration only for customers`, () =>
     withBrowser(async (page, request) => {
@@ -362,4 +580,42 @@ for (const [index, realmName] of realmNames.entries()) {
       const response = await redeemCode(issuer, client, customerAuthorization, code, { authenticateClient: true });
       await verifyAccessToken(response, issuer, client.clientId, accountType);
     }));
+
+  if (accountType === 'EMPLOYEE') {
+    for (const [deadline, settings] of Object.entries({
+      idle: { ssoSessionIdleTimeout: 6, ssoSessionMaxLifespan: 43200 },
+      absolute: { ssoSessionIdleTimeout: 1800, ssoSessionMaxLifespan: 6 },
+    })) {
+      test(`Keycloak rejects employee refresh after the shortened ${deadline} deadline`, () =>
+        withDisposableAdmin(issuer, async (configure) => {
+          const original = await configure();
+          try {
+            await configure('', settings);
+            await withBrowser(async (page, request) => {
+              const attempt = authorizationRequest(issuer, webClient);
+              const started = Math.floor(Date.now() / 1000);
+              const code = await authenticate(page, request, attempt, fields, employeeFixture());
+              const login = await redeemCode(issuer, webClient, attempt, code, { authenticateClient: true });
+              const { refreshToken } = await verifyFreshIdToken(login, webClient, attempt, started);
+              const refresh = (token) => requestTokens(issuer, webClient, {
+                grant_type: 'refresh_token', refresh_token: token,
+              }, true);
+              const beforeDeadline = await refresh(refreshToken);
+              assert.equal(beforeDeadline.status, 200, 'Expected refresh before the shortened deadline');
+              const { refresh_token: replacement } = await beforeDeadline.json();
+              assert.ok(replacement, 'Expected a rotated online refresh token');
+              await delay(7000);
+              const afterDeadline = await refresh(replacement);
+              assert.equal(afterDeadline.status, 400, 'Expected refresh rejection after the Keycloak deadline');
+              assert.ok((await afterDeadline.json()).error === 'invalid_grant', 'Expected invalid_grant after expiry');
+            });
+          } finally {
+            await configure('', {
+              ssoSessionIdleTimeout: original.ssoSessionIdleTimeout,
+              ssoSessionMaxLifespan: original.ssoSessionMaxLifespan,
+            });
+          }
+        }));
+    }
+  }
 }
