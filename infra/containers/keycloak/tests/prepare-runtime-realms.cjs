@@ -30,7 +30,8 @@ function buildRuntimeRealms() {
     const users = [createUser(username)];
     if (realm.realm === 'carzoneauto-internal') {
       // Separate synthetic users let independent scenarios run without relaxing OTP replay protection.
-      for (let index = 0; index < 24; index++) {
+      users.push(createUser('oidc-test-enrollment-success'));
+      for (let index = 0; index < 32; index++) {
         users.push(createUser(`oidc-test-enrolled-${index}`, [{
           type: 'otp',
           userLabel: 'Disposable authenticator',

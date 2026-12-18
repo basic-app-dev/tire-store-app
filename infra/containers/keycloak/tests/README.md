@@ -155,20 +155,35 @@ The run-specific HTTP path changes a build-time option. The original `--optimize
 
 The runtime suite validates both discovery documents and their authorization, token, JWKS and logout endpoints before sending credentials. It exercises every registered disposable callback and logout destination, signed token claims, client authentication, S256 and realm isolation. It also checks customer-only self-registration and the employee email guard. Protocol redirects are captured locally.
 
-The disposable copies read the SSO, token and offline-access policy from the source realms. The runtime suite checks 300-second access tokens with one second of tolerance for Keycloak’s separate clock reads, online refresh rotation and reuse rejection, and denial of offline access for both clients in each realm. The explicit unassigned offline role and scope prevent Keycloak 26.8.2 from creating an assignment during import.
+The disposable copies read the SSO, token and offline-access policy from the source realms. The runtime suite checks 300-second access tokens with one second of tolerance for Keycloak’s separate clock reads and denial of offline access for both clients in each realm. The explicit unassigned offline role and scope prevent Keycloak 26.8.2 from creating an assignment during import.
+
+Separate sessions exercise refresh rotation and binding to the original client and realm. The sequential test rotates twice, rejects the consumed ancestor and probes the latest descendant. The concurrent test submits the same refresh token from two independent request contexts, checks that both requests were in flight together from the client's perspective, and probes each returned descendant before asserting single use. The diagnostics report the HTTP outcomes and recognized rejection reasons. P11-DEC-12 requires observing family behavior on the pinned version. P11-DEC-22 requires the BFF to coordinate refresh per session and require reauthentication on uncertain outcomes or unavailable session storage.
 
 The internal realm uses its own browser flow with required password and OTP on every new authorization. The
 stock Keycloak action registry supplies `CONFIGURE_TOTP`, `VERIFY_EMAIL` and `UPDATE_PASSWORD`. The harness
-uses a disposable master bootstrap admin for effective configuration read-back and temporarily shortens one
-internal SSO limit at a time for the expiry checks. Run these tests only against the freshly imported disposable
-database. The enrollment checks exercise Keycloak's native form, and the other employee cases use independently
-generated synthetic OTP credentials so the tests can leave OTP replay protection enabled. The cookie and client
-switch tests require the same browser context and verify signed ID-token `auth_time` on forced reauthentication.
+uses a disposable master bootstrap admin for policy read-back and targeted session revocation. The session tests
+temporarily shorten one internal SSO limit at a time, look up the session's start and last access, and send the
+latest refresh token after the expected boundary. They distinguish an expired refresh JWT at that boundary from
+an inactive server session by also probing an unused, unexpired refresh JWT issued before the disposable policy
+change. Keycloak caps access JWTs at the shortened absolute deadline while the configured five-minute lifetime
+stays in place. After each expiry the same browser must complete password and OTP again and obtain a
+signed ID token with a newer `auth_time`. Run these tests only against the freshly imported disposable database.
 
-Contract verification with synthetic inputs leaves application acceptance open for TIRE-234 through TIRE-237 and TIRE-242. Application owners need to confirm the real callbacks, RP-initiated logout, BFF credential and `S256` compatibility, and native link dispatch. Existing realms and offline grants require a separately authorized rollout. The Keycloak tests leave persisted-realm migration, existing sessions, recovery and factor removal, application
-callback freshness, web BFF timeouts and concurrent refresh, mobile API activity enforcement, and token-family
-revocation open. A successful refresh before the shortened realm deadline and a denial afterward establish
-Keycloak refresh behavior. They provide no evidence about authorization of a bearer token at an application API.
+RP-initiated logout tests verify the browser cookie, exact allowed and rejected redirects, and refresh denial
+after logout. The administrator test reads back disappearance of the selected session and refreshes an unrelated
+employee session and a customer session. It also verifies the original access JWT locally before its `exp`.
+Enrollment tests exercise Keycloak's native form, cross-browser abandonment and credential read-back. The TOTP
+replay test obtains a signed ID token from the original code and submits the same OTP within its original time
+step. Independent synthetic identities keep OTP replay protection enabled across the suite. The cookie and
+client switching tests use the same browser context and verify signed ID-token `auth_time` on forced reauthentication.
+
+Contract verification with synthetic inputs leaves deployed callback handling, application logout, BFF session
+limits and distributed refresh, mobile activity enforcement, native link dispatch, and protected API authorization
+open. Local signature verification of a previously issued access JWT does not exercise the API's account and role
+checks. Persisted-realm reconciliation, pre-MFA sessions and lost-factor recovery require separate verification.
+Existing sessions and their refresh grants need explicit inventory and cutover handling before newly enforced MFA
+can be assumed for persisted installations. Recovery and factor removal require an approved identity-verification
+and credential replacement policy.
 
 ## Dispose of a run
 
