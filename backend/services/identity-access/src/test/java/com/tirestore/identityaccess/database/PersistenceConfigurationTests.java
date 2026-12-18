@@ -9,12 +9,15 @@ import org.hibernate.boot.registry.StandardServiceRegistry;
 import org.hibernate.boot.registry.StandardServiceRegistryBuilder;
 import org.hibernate.tool.schema.spi.SchemaManagementException;
 
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
 
 import javax.sql.DataSource;
 
@@ -25,6 +28,16 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PersistenceConfigurationTests
         extends DatabaseTestSupport {
+
+    @BeforeAll
+    void prepareProvisioningAttemptSchema() throws SQLException {
+        try (Connection connection = migratorConnection()) {
+            ScriptUtils.executeSqlScript(connection,
+                    new ClassPathResource("db/migration/V1__create_customer_and_employee_tables.sql"));
+            ScriptUtils.executeSqlScript(connection,
+                    new ClassPathResource("db/migration/V3__create_employee_provisioning_attempts.sql"));
+        }
+    }
 
     private ConfigurableApplicationContext startProductionContext() {
 
