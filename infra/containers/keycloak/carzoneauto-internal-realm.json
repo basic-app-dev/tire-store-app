@@ -11,6 +11,30 @@
   "editUsernameAllowed": false,
   "rememberMe": false,
   "bruteForceProtected": true,
+  "browserFlow": "employee-browser-mfa",
+  "authenticationFlows": [
+    {
+      "alias": "employee-browser-mfa",
+      "description": "Require password and TOTP for every new employee browser authorization",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "auth-username-password-form",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 10
+        },
+        {
+          "authenticator": "auth-otp-form",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 20
+        }
+      ]
+    }
+  ],
   "accessTokenLifespan": 300,
   "ssoSessionIdleTimeout": 1800,
   "ssoSessionMaxLifespan": 43200,

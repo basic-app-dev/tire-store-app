@@ -147,6 +147,27 @@ for (const [name, contract] of Object.entries(contracts)) {
   }
 }
 
+test('only the internal realm binds a required password and OTP browser flow', () => {
+  const [external, internal] = buildRealmImports('disposable', redirects, webSecrets);
+  assert.equal(external.browserFlow, undefined);
+  assert.ok(!external.authenticationFlows?.some(({ alias }) => alias === 'employee-browser-mfa'));
+  assert.equal(internal.browserFlow, 'employee-browser-mfa');
+  const [flow] = internal.authenticationFlows;
+  assert.equal(internal.authenticationFlows.length, 1);
+  assert.equal(flow.alias, internal.browserFlow);
+  assert.equal(flow.providerId, 'basic-flow');
+  assert.equal(flow.topLevel, true);
+  assert.equal(flow.builtIn, false);
+  assert.deepEqual(flow.authenticationExecutions, [
+    { authenticator: 'auth-username-password-form', authenticatorFlow: false, requirement: 'REQUIRED', priority: 10 },
+    { authenticator: 'auth-otp-form', authenticatorFlow: false, requirement: 'REQUIRED', priority: 20 },
+  ]);
+  assert.ok(internal.clients.every((client) => !client.authenticationFlowBindingOverrides?.browser));
+  // Omitting the list preserves Keycloak's native actions, including enrollment and employee onboarding.
+  assert.equal(internal.requiredActions, undefined);
+  assert.equal(internal.resetPasswordAllowed, false);
+});
+
 test('external import retains its employee email guard', () => {
   const realm = readSourceRealm('carzoneauto-external');
   const provider = realm.components['org.keycloak.userprofile.UserProfileProvider'][0];
@@ -160,9 +181,18 @@ test('disposable identities and web credentials are generated independently per 
   const secrets = [];
   for (let run = 0; run < 2; run++) {
     for (const realm of buildRuntimeRealms()) {
-      assert.equal(realm.users.length, 1);
-      assert.ok(realm.users[0].email.endsWith('@example.invalid'));
-      secrets.push(realm.users[0].credentials[0].value);
+      const [newUser, ...enrolled] = realm.users;
+      assert.equal(newUser.credentials.length, 1);
+      assert.equal(enrolled.length > 0, realm.realm === 'carzoneauto-internal');
+      for (const user of realm.users) {
+        assert.ok(user.email.endsWith('@example.invalid'));
+        secrets.push(user.credentials[0].value);
+      }
+      for (const user of enrolled) {
+        const otp = user.credentials[1];
+        assert.equal(otp.type, 'otp');
+        secrets.push(JSON.parse(otp.secretData).value);
+      }
       secrets.push(realm.clients.find(({ clientId }) => clientId.endsWith('-web')).secret);
     }
   }
