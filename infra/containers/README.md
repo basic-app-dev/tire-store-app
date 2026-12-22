@@ -90,3 +90,64 @@ docker compose -f infra/containers/docker-compose.yml logs -f
 # Gracefully stop all services
 docker compose -f infra/containers/docker-compose.yml down
 ```
+
+### Keycloak employee administration client
+
+`identity-access-admin` is a confidential OpenID Connect client in
+`carzoneauto-internal` for the `client_credentials` grant. It has its own
+credential, separate from `identity-access-service` and the human OIDC clients.
+Authorization code, implicit and direct access grants are disabled, as are
+Device Authorization, CIBA, standard token exchange, JWT authorization grants,
+client-credentials refresh tokens, Authorization Services and Full Scope
+Allowed. Redirect URIs and web origins are empty.
+
+Keycloak 26.8.2 requires an Admin REST API bearer token to carry
+`kc-admin-api` in its scope and the realm Admin API base URL in its audience.
+The built-in audience mapper derives that URL from the configured frontend URL.
+Confirm that URL in each target environment before Admin API use and keep
+audience enforcement enabled. The scope supplies token claims only.
+[Keycloak 26.8.2 upgrade guide](https://www.keycloak.org/docs/26.8.2/upgrading/#admin-rest-api-now-enforces-an-audience-check)
+
+**Fresh realm.** Compose uses `--import-realm`. The
+[internal realm definition](keycloak/carzoneauto-internal-realm.json) declares
+the built-in `kc-admin-api` scope and mapper so the import can link it as a
+default scope on `identity-access-admin` without making it a realm default.
+The profile adds the optional, single-valued `provisioning_correlation_id`
+attribute with admin-only read and write access. The existing profile defaults
+are preserved and no token mapper exposes this attribute. Uniqueness and trusted
+ownership of a correlation ID require application-level enforcement.
+
+An authorized environment operator stores the Keycloak-generated client secret
+in that environment's secret store for Identity Access. Keep it out of realm
+files, environment examples, shell history, logs and Git.
+
+**Existing realm.** Startup import skips an existing realm. In an approved
+environment, reconcile through the Admin Console with targeted changes to
+`carzoneauto-internal`.
+
+1. Look up the exact client ID, the realm's built-in `kc-admin-api` scope and
+   the current User Profile. Stop for operator review if an existing
+   configuration conflicts with the realm definition.
+2. If the scope is absent, confirm the Keycloak version and restore it from the
+   realm definition. Create the client if absent and verify its grant settings.
+   Link `kc-admin-api` to this client as Default, keeping it off the realm
+   defaults. Verify that the service account has no administrative role or
+   policy grants. Reuse an existing matching credential and coordinate any
+   rotation separately.
+3. Append the correlation attribute if absent. Preserve all existing
+   attributes, groups, validations and the unmanaged-attribute policy.
+4. Read back the client, scope assignment and profile. A second reconciliation
+   should require no changes. Keep the realm and its data volume in place.
+
+**Administrative permission approval.** Before activating administrative
+permissions, the architecture owner must approve enforcement for employee
+creation, correlation lookup, required-action email and verification,
+enable/disable, and session revocation. Keep `realm-admin` and broad
+user-management grants out of this client. TIRE-211 holds destructive
+compensation until a coordination contract prevents a delayed delete from
+racing with successful provisioning.
+
+TIRE-240 owns the separate internal service-account clients and audiences.
+TIRE-244 still requires those clients, approved administrative permissions and
+live verification of token claims, audience isolation and operation-level
+access. This configuration provides the client and profile prerequisites.
