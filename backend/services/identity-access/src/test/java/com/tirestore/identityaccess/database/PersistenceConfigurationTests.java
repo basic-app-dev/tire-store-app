@@ -4,11 +4,13 @@ import com.tirestore.identityaccess.IdentityAccessApplication;
 
 import jakarta.persistence.EntityManagerFactory;
 
+import org.flywaydb.core.Flyway;
 import org.hibernate.boot.MetadataSources;
 import org.hibernate.boot.registry.StandardServiceRegistry;
 import org.hibernate.boot.registry.StandardServiceRegistryBuilder;
 import org.hibernate.tool.schema.spi.SchemaManagementException;
 
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import org.springframework.boot.WebApplicationType;
@@ -25,6 +27,18 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PersistenceConfigurationTests
         extends DatabaseTestSupport {
+
+    @BeforeAll
+    void migrateBeforeStartingProduction() {
+        Flyway.configure()
+                .dataSource(jdbcUrl(), MIGRATOR_USER, MIGRATOR_PASSWORD)
+                .locations("classpath:db/migration")
+                .defaultSchema(MIGRATION_SCHEMA)
+                .schemas(MIGRATION_SCHEMA, APPLICATION_SCHEMA)
+                .createSchemas(false)
+                .load()
+                .migrate();
+    }
 
     private ConfigurableApplicationContext startProductionContext() {
 
@@ -216,6 +230,8 @@ class PersistenceConfigurationTests
     void productionStartsWithoutMigrationCredentials()
             throws SQLException {
 
+        String migrationHistoryBeforeStartup = readMigrationHistory();
+
         try (
                 ConfigurableApplicationContext context =
                         startProductionContext()
@@ -263,11 +279,16 @@ class PersistenceConfigurationTests
             }
         }
 
-        // Production must not initialize Flyway history.
+        assertEquals(migrationHistoryBeforeStartup, readMigrationHistory());
+    }
 
-        assertTableDoesNotExist(
-                MIGRATION_SCHEMA + ".flyway_schema_history"
-        );
+    private String readMigrationHistory() throws SQLException {
+        try (Connection connection = migratorConnection()) {
+            return queryString(connection, """
+                    SELECT json_agg(history ORDER BY installed_rank)::text
+                    FROM flyway_metadata.flyway_schema_history AS history
+                    """);
+        }
     }
 
     private void assertTableDoesNotExist(
