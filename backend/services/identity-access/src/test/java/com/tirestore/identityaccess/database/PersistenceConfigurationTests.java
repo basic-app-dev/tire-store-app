@@ -35,7 +35,8 @@ class PersistenceConfigurationTests
         // Keeping history absent lets the production test verify that startup does not create it.
         ResourceDatabasePopulator schema = new ResourceDatabasePopulator(
                 new ClassPathResource("db/migration/V1__create_customer_and_employee_tables.sql"),
-                new ClassPathResource("db/migration/V2__create_employee_authorization_tables.sql")
+                new ClassPathResource("db/migration/V2__create_employee_authorization_tables.sql"),
+                new ClassPathResource("db/migration/V3__create_employee_provisioning_attempts.sql")
         );
         try (Connection migrator = migratorConnection()) {
             schema.populate(migrator);

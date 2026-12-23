@@ -3,3 +3,4 @@ services:
   - identity-access
   - automotive-operations
   - store-management
+  - notification
