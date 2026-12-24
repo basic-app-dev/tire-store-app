@@ -1,165 +1,112 @@
-# Zero-Trust Architecture — Authentication
+# Zero Trust Architecture — authentication and delegation
 
-| Attribute | Value |
-|---|---|
-| Project | CarZoneAuto |
-| Status | Proposed |
-| Version | 0.2.0 |
-| Jira Reference | TIRE-420 |
-| Review Status | Pending |
+**Version 0.3 · Provisionally approved for evaluation · TIRE-420**
 
-## 1. Introduction
+This is a design proposal for CarZoneAuto. It does not describe a verified deployment.
+Keycloak authenticates customers and employees. Biscuit carries delegated human
+authority inside the cluster. Linkerd authenticates the immediate workload at each hop.
 
-This proposal defines the authentication architecture of the
-CarZoneAuto microservice platform.
+## Architecture guide
 
-The architecture follows Zero-Trust principles, where internal
-microservices do not implicitly trust requests based on their
-network location or originating component.
+1. [Architecture overview](01-architecture-overview.md)
+2. [Trust model and security principles](02-trust-model-and-security-principles.md)
+3. [Human and service identity](03-human-and-service-identity.md)
+4. [Biscuit issuance and gateway integration](04-biscuit-issuance-and-gateway-integration.md)
+5. [Linkerd mTLS and service communication](05-mtls-and-service-communication.md)
+6. [Shared Spring Boot security framework](06-shared-security-framework.md)
+7. [Biscuit cache and delegation contract](07-biscuit-delegation.md)
 
-The proposed architecture separates external access credentials
-from internal access credentials using Keycloak Lightweight
-Access Tokens and OAuth 2.0 Token Exchange.
+## Credentials and components
 
-Keycloak issues external and internal human OAuth credentials.
-SPIRE attests workloads and issues SPIFFE service identities.
-Internal service-authorized calls use X.509-SVID mutual TLS;
-user-authorized internal calls retain Keycloak JWTs and also
-authenticate the communicating workloads through SPIRE mTLS.
-
-Each protected microservice independently validates the
-credentials presented to it before processing a request.
-
-This document series represents an architectural proposal
-intended for technical discussion and peer review.
-
-## 2. Objectives
-
-- Eliminate implicit trust between internal microservices.
-- Separate human credential issuance in Keycloak from workload identity issuance in SPIRE.
-- Minimize information exposed through external access tokens.
-- Separate external and internal authentication boundaries.
-- Introduce short-lived, recipient-specific internal credentials.
-- Establish authenticated service-to-service communication.
-- Enforce independent credential validation at each microservice.
-- Support configurable mutual TLS requirements.
-- Standardize authentication through a shared security framework.
-- Separate authentication from dynamic business authorization.
-- Minimize unnecessary custom security infrastructure.
-
-## 3. Architectural Direction
+| Credential | Issuer | What a recipient verifies |
+|---|---|---|
+| EXTERNAL_USER | Keycloak | APISIX verifies a lightweight JWT from an approved customer or employee realm. |
+| INTERNAL_USER | Dedicated Biscuit issuer | Each backend verifies the signed user identity and every restriction against the actual request. |
+| INTERNAL_SERVICE | Linkerd identity controller | The receiving proxy authenticates the immediate caller's Kubernetes ServiceAccount using mTLS. |
 
 | Component | Responsibility |
 |---|---|
-| Keycloak | Human authentication and external/internal human OAuth credentials |
-| Apache APISIX | External credential validation, token exchange, and routing |
-| Lightweight Access Token | Minimal external access credential |
-| OAuth Token Exchange | Internal user credential issuance |
-| SPIRE / SPIFFE X.509-SVID | Workload attestation, service identity, and mTLS credentials |
-| Shared Security Framework | Independent downstream security enforcement |
-| TLS / mTLS | Transport security and applicable peer authentication |
+| Keycloak | Authenticate users, issue and refresh external tokens, publish verification keys. |
+| APISIX | Sanitize client headers, block internal routes, enforce the public allowlist, validate external JWTs and route requests. |
+| Biscuit sidecar | One per gateway Pod. Cache parents in memory, derive a restricted child per request and return only the child to APISIX. |
+| Biscuit issuer | Separate internal Deployment and Service. Authenticate gateway workloads, verify the source credential, determine allowed authority and sign parents. Only the issuer controls the root signing key. |
+| Linkerd | Proxy traffic between meshed Pods, rotate workload certificates and enforce caller and route policies. |
+| Spring Boot services | Use a shared verification library, enforce business rules and restrict credentials before delegation. No backend Biscuit sidecar is required. |
 
-The initial architecture does not require a custom Internal
-Credential Issuer or a separate OAuth authorization server.
+## Protected request
 
-## 4. Authentication and Authorization Separation
+```mermaid
+sequenceDiagram
+    participant F as Frontend
+    participant K as Keycloak
+    participant G as APISIX
+    participant S as Local Biscuit sidecar
+    participant I as Biscuit issuer
+    participant A as Service A
+    participant B as Service B
+    F->>K: Login or refresh
+    K-->>F: Lightweight access JWT
+    F->>G: Request with external JWT
+    G->>G: Validate JWT and sanitize request
+    G->>S: Local call with credential and canonical request context
+    S->>S: Look up valid parent
+    opt Missing, expired or invalidated parent
+        S->>I: Request parent over mTLS with source credential
+        I->>I: Verify identity and authorize grant
+        I-->>S: Signed parent Biscuit
+        S->>S: Verify and cache parent
+    end
+    S->>G: Child restricted to this request
+    G->>A: Child over mTLS
+    A->>A: Verify and authorize
+    A->>B: Same or narrower Biscuit over mTLS
+    B->>B: Independently verify and authorize
+```
 
-Authentication credentials establish authenticated identities
-and applicable credential restrictions.
+1. APISIX verifies the signature with trusted issuer-specific keys, algorithm, issuer,
+   nonblank `sub`, `sid` and `jti`, exact gateway audience `carzoneauto-api`, time bounds, approved client and
+   `credential_type=EXTERNAL_USER`. Preserve the existing session and token profile checks.
+   Reject ID tokens and internal credentials at the edge, including on cache hits.
+2. The local sidecar derives restrictions from an approved route mapping and validated
+   request context. The issuer independently limits the parent grant. A requested
+   appointment ID alone never proves ownership.
+3. APISIX replaces the external credential with the child for the business backend.
+   Strip client-supplied identity and internal credential headers. Never forward the
+   parent or expose it to the frontend. Fail closed on protected routes if issuance,
+   attenuation or verification fails.
+4. Every recipient checks its own authorization requirements. See the
+   [delegation and cache contract](07-biscuit-delegation.md) for multi-hop examples.
 
-They must not contain dynamic business roles, effective
-permissions, or resource-specific authorization data.
+## Other request paths
 
-Business authorization remains the responsibility of the
-Identity & Access Service and individual domain services.
+- **Public reads.** Explicitly allowlisted catalog and public availability reads can
+  use workload mTLS alone. Expose only public data and preserve edge header sanitization.
+- **Service-initiated work.** A scheduled task can use workload identity alone only
+  when the endpoint explicitly authorizes that operation for the workload. A missing
+  or expired user credential never converts a protected request into a service-only call.
 
-The authorization architecture is documented separately
-under the authorization directory.
+## Deployment and trust boundaries
 
-## 5. Document Structure
+Use Helm for platform components and Kustomize for workload manifests and policies.
+Start with one APISIX replica for development. Each additional replica gets its own
+Biscuit sidecar, local cache and Linkerd proxy. No shared Redis cache is assumed.
+The issuer scales independently. Evaluate APISIX `forward-auth` for the local call.
+Validate plugin ordering, route context, credential replacement, timeouts and rejection
+behavior before selecting the integration.
 
-| Document | Responsibility |
-|---|---|
-| [01 - Architecture Overview](01-architecture-overview.md) | High-level architecture and request flows |
-| [02 - Trust Model and Security Principles](02-trust-model-and-security-principles.md) | Trust boundaries and security invariants |
-| [03 - Human and Service Identity](03-human-and-service-identity.md) | Identity models and credential profiles |
-| [04 - OAuth Token Exchange](04-oauth-token-exchange.md) | Internal credential issuance and exchange restrictions |
-| [05 - mTLS and Service Communication](05-mtls-and-service-communication.md) | Internal communication and transport security |
-| [06 - Shared Security Framework](06-shared-security-framework.md) | Reusable microservice security infrastructure |
+Use a dedicated Kubernetes ServiceAccount per workload. Require authenticated mTLS
+and default-deny policies for cross-Pod calls, including gateway-to-backend and
+sidecar-to-issuer traffic. Explicitly allow only intended callers and routes.
+APISIX and its sidecar share a Pod identity. The issuer cannot distinguish them
+by mesh identity alone. Bind the local interface to loopback or a protected Unix socket.
+Keep issuer signing keys out of gateway Pods.
 
-## 6. Technology Selection
+The mesh authenticates the immediate peer, not the full call history. Enforce peer
+restrictions at the receiving proxy. If application policies need that identity,
+establish a trusted proxy-to-application handoff before relying on it.
 
-| Technology | Purpose | Status |
-|---|---|---|
-| Keycloak | OAuth 2.0 / OpenID Connect server | Selected |
-| Apache APISIX | API Gateway | Selected |
-| Lightweight Access Tokens | External credentials | Proposed |
-| Standard Token Exchange V2 | Internal user credentials | Proposed |
-| X.509-SVID | Internal service authentication through mTLS | Selected direction |
-| JWT / JWS | Signed credential representation | Selected |
-| Spring Security | Application security infrastructure | Selected |
-| TLS | Transport security | Required |
-| mTLS | Required for SPIRE-authenticated internal service paths | Selected direction |
-| SPIFFE/SPIRE | Internal workload identity infrastructure | Selected direction; integration unverified |
+## References
 
-Technology capabilities and configuration requirements must
-be validated before implementation.
-
-SPIRE is now part of the internal-service design, replacing the previous
-Keycloak Client Credentials baseline for service-only calls. This documents
-the requested architectural direction, not a completed deployment or verified
-security implementation. Keycloak OAuth client authentication remains necessary
-for components performing user-token exchange.
-
-## 7. Future Enhancements
-
-The architecture should remain extensible to support:
-
-- Cross-trust-domain SPIFFE federation.
-- Audience-specific JWT-SVID integration where mTLS cannot meet the integration contract.
-- Sender-constrained access credentials.
-- Advanced delegation restrictions.
-- Capability attenuation.
-- Service mesh integration.
-
-These capabilities are outside the initial implementation
-scope unless subsequently approved.
-
-## 8. Review Guidelines
-
-Reviewers should evaluate:
-
-- Architectural assumptions and trust boundaries.
-- Credential issuance and verification mechanisms.
-- Security guarantees and limitations.
-- Technology capabilities.
-- Infrastructure complexity.
-- Performance implications.
-- Failure handling.
-- Alternative implementation strategies.
-
-Accepted decisions may subsequently be promoted into
-formal Architecture Decision Records (ADRs).
-
-## 9. References
-
-- [NIST SP 800-207](https://csrc.nist.gov/pubs/sp/800/207/final)
-- [NIST SP 800-207A](https://csrc.nist.gov/pubs/sp/800/207/a/final)
-- [SPIFFE Concepts](https://spiffe.io/docs/latest/spiffe-about/spiffe-concepts/)
-- [SPIRE Concepts](https://spiffe.io/docs/latest/spire-about/spire-concepts/)
-- [Keycloak Documentation](https://www.keycloak.org/documentation)
-- [Keycloak Token Exchange](https://www.keycloak.org/securing-apps/token-exchange)
-- [Apache APISIX Documentation](https://apisix.apache.org/docs/)
-- [RFC 6749 - OAuth 2.0](https://www.rfc-editor.org/rfc/rfc6749)
-- [RFC 7519 - JSON Web Token](https://www.rfc-editor.org/rfc/rfc7519)
-- [RFC 8725 - JWT Best Current Practices](https://www.rfc-editor.org/rfc/rfc8725)
-- [RFC 8693 - OAuth Token Exchange](https://www.rfc-editor.org/rfc/rfc8693)
-- [RFC 8705 - OAuth Mutual TLS](https://www.rfc-editor.org/rfc/rfc8705)
-- [RFC 9700 - OAuth Security Best Current Practice](https://www.rfc-editor.org/rfc/rfc9700)
-
-## 10. Disclaimer
-
-This proposal describes an intended security architecture.
-
-It does not constitute a claim of regulatory compliance,
-formal security verification, or production readiness.
+- [Biscuit specification](https://doc.biscuitsec.org/reference/specifications)
+- [Linkerd automatic mTLS](https://linkerd.io/docs/features/automatic-mtls/) and [authorization policies](https://linkerd.io/docs/features/server-policy/)
+- [APISIX forward-auth](https://apisix.apache.org/docs/apisix/plugins/forward-auth/)
