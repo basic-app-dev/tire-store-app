@@ -104,6 +104,14 @@ public class EmployeeProvisioningAttempt {
             String targetEmail, String targetFirstName, String targetLastName, String targetPhoneNumber,
             String targetEmployeeCode, String requestedRoleName, UUID requestedStoreId, Instant expiresAt,
             Instant createdAt) {
+        this(requestingEmployeeId, idempotencyKey, requestHash, targetEmail, targetFirstName, targetLastName,
+                targetPhoneNumber, targetEmployeeCode, requestedRoleName, requestedStoreId, expiresAt, createdAt, null);
+    }
+
+    EmployeeProvisioningAttempt(UUID requestingEmployeeId, UUID idempotencyKey, String requestHash,
+            String targetEmail, String targetFirstName, String targetLastName, String targetPhoneNumber,
+            String targetEmployeeCode, String requestedRoleName, UUID requestedStoreId, Instant expiresAt,
+            Instant createdAt, Instant nextRetryAt) {
         this.requestingEmployeeId = Objects.requireNonNull(requestingEmployeeId);
         this.idempotencyKey = Objects.requireNonNull(idempotencyKey);
         this.requestHash = Objects.requireNonNull(requestHash);
@@ -116,6 +124,7 @@ public class EmployeeProvisioningAttempt {
         this.requestedStoreId = requestedStoreId;
         this.keycloakProvisioningCorrelationId = UUID.randomUUID();
         this.status = EmployeeProvisioningAttemptStatus.PENDING;
+        this.nextRetryAt = nextRetryAt;
         this.expiresAt = Objects.requireNonNull(expiresAt);
         this.createdAt = Objects.requireNonNull(createdAt);
         this.updatedAt = createdAt;
