@@ -21,9 +21,13 @@ repositories {
 dependencies {
 	implementation("org.springframework.boot:spring-boot-starter-actuator")
 	implementation("org.springframework.boot:spring-boot-starter-webmvc")
+
     // Persistence
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     runtimeOnly("org.postgresql:postgresql")
+
+	// Vault configuration
+    implementation("org.springframework.cloud:spring-cloud-starter-vault-config:5.1.0")
 
     // Database migrations
     implementation("org.springframework.boot:spring-boot-starter-flyway")

@@ -58,3 +58,6 @@ values-secret*.yaml
 # PostgreSQL provisioner generated files
 /postgre-provisioner/snapshots/
 /postgre-provisioner/.venv/
+
+# Rust build artifacts
+**/target/

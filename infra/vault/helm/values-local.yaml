@@ -1,0 +1,72 @@
+global:
+  enabled: true
+  tlsDisable: false
+
+injector:
+  enabled: false
+
+server:
+  enabled: true
+
+  image:
+    repository: hashicorp/vault
+    tag: "2.0.2"
+    pullPolicy: IfNotPresent
+
+  logLevel: info
+  logFormat: json
+
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+
+  dataStorage:
+    enabled: true
+    size: 2Gi
+    storageClass: standard
+    accessMode: ReadWriteOnce
+
+  extraVolumes:
+    - type: secret
+      name: vault-tls
+
+  standalone:
+    enabled: false
+
+  ha:
+    enabled: true
+    replicas: 1
+
+    disruptionBudget:
+      enabled: false
+
+    raft:
+      enabled: true
+      setNodeId: true
+
+      config: |
+        enable_unauthenticated_access = ["generate-root"]
+
+        ui = false
+
+        listener "tcp" {
+          address         = "[::]:8200"
+          cluster_address = "[::]:8201"
+
+          tls_disable     = 0
+          tls_cert_file   = "/vault/userconfig/vault-tls/tls.crt"
+          tls_key_file    = "/vault/userconfig/vault-tls/tls.key"
+        }
+
+        storage "raft" {
+          path = "/vault/data"
+        }
+
+        service_registration "kubernetes" {}
+
+ui:
+  enabled: false

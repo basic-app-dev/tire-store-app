@@ -6,6 +6,11 @@ namespace: tire-store
 resources:
   - namespace.yaml
   - ../../base
+  - vault-ca
+
+patches:
+  - path: vault-ca/patches/selected-services.yaml
+  - path: vault-ca/patches/service-vault-auth.yaml
 
 images:
   - name: tire-store/automotive-operations

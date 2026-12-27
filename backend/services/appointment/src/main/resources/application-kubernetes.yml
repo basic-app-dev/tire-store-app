@@ -1,0 +1,29 @@
+spring:
+  config:
+    import: "vault:///secret/appointment/database"
+
+  cloud:
+    vault:
+      enabled: true
+      fail-fast: true
+
+      uri: https://vault-active.vault.svc.cluster.local:8200
+
+      # TLS
+      ssl:
+        trust-store: file:/etc/tire-store/vault-ca/ca.crt
+        trust-store-type: PEM
+
+      # Kubernetes Authentication
+      authentication: KUBERNETES
+
+      kubernetes:
+        role: appointment
+        kubernetes-path: kubernetes
+        service-account-token-file: /var/run/secrets/vault/token
+
+      # KV Version 2
+      kv:
+        enabled: true
+        backend: secret
+        backend-version: 2

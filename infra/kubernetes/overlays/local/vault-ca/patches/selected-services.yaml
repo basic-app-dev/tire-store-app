@@ -1,0 +1,144 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: appointment
+spec:
+  template:
+    spec:
+      containers:
+        - name: appointment
+          volumeMounts:
+            - name: vault-ca
+              mountPath: /etc/tire-store/vault-ca
+              readOnly: true
+      volumes:
+        - name: vault-ca
+          configMap:
+            name: vault-ca
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: automotive-operations
+spec:
+  template:
+    spec:
+      containers:
+        - name: automotive-operations
+          volumeMounts:
+            - name: vault-ca
+              mountPath: /etc/tire-store/vault-ca
+              readOnly: true
+      volumes:
+        - name: vault-ca
+          configMap:
+            name: vault-ca
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: automotive-product
+spec:
+  template:
+    spec:
+      containers:
+        - name: automotive-product
+          volumeMounts:
+            - name: vault-ca
+              mountPath: /etc/tire-store/vault-ca
+              readOnly: true
+      volumes:
+        - name: vault-ca
+          configMap:
+            name: vault-ca
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: identity-access
+spec:
+  template:
+    spec:
+      containers:
+        - name: identity-access
+          volumeMounts:
+            - name: vault-ca
+              mountPath: /etc/tire-store/vault-ca
+              readOnly: true
+      volumes:
+        - name: vault-ca
+          configMap:
+            name: vault-ca
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification
+spec:
+  template:
+    spec:
+      containers:
+        - name: notification
+          volumeMounts:
+            - name: vault-ca
+              mountPath: /etc/tire-store/vault-ca
+              readOnly: true
+      volumes:
+        - name: vault-ca
+          configMap:
+            name: vault-ca
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: store-management
+spec:
+  template:
+    spec:
+      containers:
+        - name: store-management
+          volumeMounts:
+            - name: vault-ca
+              mountPath: /etc/tire-store/vault-ca
+              readOnly: true
+      volumes:
+        - name: vault-ca
+          configMap:
+            name: vault-ca
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vehicle-product
+spec:
+  template:
+    spec:
+      containers:
+        - name: vehicle-product
+          volumeMounts:
+            - name: vault-ca
+              mountPath: /etc/tire-store/vault-ca
+              readOnly: true
+      volumes:
+        - name: vault-ca
+          configMap:
+            name: vault-ca
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vehicle-sales
+spec:
+  template:
+    spec:
+      containers:
+        - name: vehicle-sales
+          volumeMounts:
+            - name: vault-ca
+              mountPath: /etc/tire-store/vault-ca
+              readOnly: true
+      volumes:
+        - name: vault-ca
+          configMap:
+            name: vault-ca
+---

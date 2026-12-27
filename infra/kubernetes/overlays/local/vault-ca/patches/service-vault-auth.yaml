@@ -1,0 +1,281 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: appointment
+spec:
+  template:
+    spec:
+      serviceAccountName: appointment
+      automountServiceAccountToken: false
+      containers:
+        - name: appointment
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: kubernetes
+            - name: SPRING_CLOUD_VAULT_ENABLED
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_URI
+              value: https://vault-active.vault.svc.cluster.local:8200
+            - name: SPRING_CLOUD_VAULT_FAIL_FAST
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_AUTHENTICATION
+              value: KUBERNETES
+            - name: SPRING_CLOUD_VAULT_KUBERNETES_ROLE
+              value: appointment
+            - name: SPRING_CLOUD_VAULT_KUBERNETES_KUBERNETES_PATH
+              value: kubernetes
+            - name: SPRING_CLOUD_VAULT_KUBERNETES_SERVICE_ACCOUNT_TOKEN_FILE
+              value: /var/run/secrets/vault/token
+            - name: SPRING_CLOUD_VAULT_KV_ENABLED
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_KV_BACKEND
+              value: secret
+            - name: SPRING_CLOUD_VAULT_KV_BACKEND_VERSION
+              value: "2"
+          volumeMounts:
+            - name: vault-token
+              mountPath: /var/run/secrets/vault
+              readOnly: true
+      volumes:
+        - name: vault-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+                  audience: vault
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: automotive-operations
+spec:
+  template:
+    spec:
+      serviceAccountName: automotive-operations
+      automountServiceAccountToken: false
+      containers:
+        - name: automotive-operations
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: kubernetes
+            - name: SPRING_CLOUD_VAULT_ENABLED
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_URI
+              value: https://vault-active.vault.svc.cluster.local:8200
+            - name: SPRING_CLOUD_VAULT_FAIL_FAST
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_AUTHENTICATION
+              value: KUBERNETES
+            - name: SPRING_CLOUD_VAULT_KUBERNETES_ROLE
+              value: automotive-operations
+            - name: SPRING_CLOUD_VAULT_KUBERNETES_KUBERNETES_PATH
+              value: kubernetes
+            - name: SPRING_CLOUD_VAULT_KUBERNETES_SERVICE_ACCOUNT_TOKEN_FILE
+              value: /var/run/secrets/vault/token
+            - name: SPRING_CLOUD_VAULT_KV_ENABLED
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_KV_BACKEND
+              value: secret
+            - name: SPRING_CLOUD_VAULT_KV_BACKEND_VERSION
+              value: "2"
+          volumeMounts:
+            - name: vault-token
+              mountPath: /var/run/secrets/vault
+              readOnly: true
+      volumes:
+        - name: vault-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+                  audience: vault
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification
+spec:
+  template:
+    spec:
+      serviceAccountName: notification
+      automountServiceAccountToken: false
+      containers:
+        - name: notification
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: kubernetes
+            - name: SPRING_CLOUD_VAULT_ENABLED
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_URI
+              value: https://vault-active.vault.svc.cluster.local:8200
+            - name: SPRING_CLOUD_VAULT_FAIL_FAST
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_AUTHENTICATION
+              value: KUBERNETES
+            - name: SPRING_CLOUD_VAULT_KUBERNETES_ROLE
+              value: notification
+            - name: SPRING_CLOUD_VAULT_KUBERNETES_KUBERNETES_PATH
+              value: kubernetes
+            - name: SPRING_CLOUD_VAULT_KUBERNETES_SERVICE_ACCOUNT_TOKEN_FILE
+              value: /var/run/secrets/vault/token
+            - name: SPRING_CLOUD_VAULT_KV_ENABLED
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_KV_BACKEND
+              value: secret
+            - name: SPRING_CLOUD_VAULT_KV_BACKEND_VERSION
+              value: "2"
+          volumeMounts:
+            - name: vault-token
+              mountPath: /var/run/secrets/vault
+              readOnly: true
+      volumes:
+        - name: vault-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+                  audience: vault
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: store-management
+spec:
+  template:
+    spec:
+      serviceAccountName: store-management
+      automountServiceAccountToken: false
+      containers:
+        - name: store-management
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: kubernetes
+            - name: SPRING_CLOUD_VAULT_ENABLED
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_URI
+              value: https://vault-active.vault.svc.cluster.local:8200
+            - name: SPRING_CLOUD_VAULT_FAIL_FAST
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_AUTHENTICATION
+              value: KUBERNETES
+            - name: SPRING_CLOUD_VAULT_KUBERNETES_ROLE
+              value: store-management
+            - name: SPRING_CLOUD_VAULT_KUBERNETES_KUBERNETES_PATH
+              value: kubernetes
+            - name: SPRING_CLOUD_VAULT_KUBERNETES_SERVICE_ACCOUNT_TOKEN_FILE
+              value: /var/run/secrets/vault/token
+            - name: SPRING_CLOUD_VAULT_KV_ENABLED
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_KV_BACKEND
+              value: secret
+            - name: SPRING_CLOUD_VAULT_KV_BACKEND_VERSION
+              value: "2"
+          volumeMounts:
+            - name: vault-token
+              mountPath: /var/run/secrets/vault
+              readOnly: true
+      volumes:
+        - name: vault-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+                  audience: vault
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vehicle-product
+spec:
+  template:
+    spec:
+      serviceAccountName: vehicle-product
+      automountServiceAccountToken: false
+      containers:
+        - name: vehicle-product
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: kubernetes
+            - name: SPRING_CLOUD_VAULT_ENABLED
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_URI
+              value: https://vault-active.vault.svc.cluster.local:8200
+            - name: SPRING_CLOUD_VAULT_FAIL_FAST
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_AUTHENTICATION
+              value: KUBERNETES
+            - name: SPRING_CLOUD_VAULT_KUBERNETES_ROLE
+              value: vehicle-product
+            - name: SPRING_CLOUD_VAULT_KUBERNETES_KUBERNETES_PATH
+              value: kubernetes
+            - name: SPRING_CLOUD_VAULT_KUBERNETES_SERVICE_ACCOUNT_TOKEN_FILE
+              value: /var/run/secrets/vault/token
+            - name: SPRING_CLOUD_VAULT_KV_ENABLED
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_KV_BACKEND
+              value: secret
+            - name: SPRING_CLOUD_VAULT_KV_BACKEND_VERSION
+              value: "2"
+          volumeMounts:
+            - name: vault-token
+              mountPath: /var/run/secrets/vault
+              readOnly: true
+      volumes:
+        - name: vault-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+                  audience: vault
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vehicle-sales
+spec:
+  template:
+    spec:
+      serviceAccountName: vehicle-sales
+      automountServiceAccountToken: false
+      containers:
+        - name: vehicle-sales
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: kubernetes
+            - name: SPRING_CLOUD_VAULT_ENABLED
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_URI
+              value: https://vault-active.vault.svc.cluster.local:8200
+            - name: SPRING_CLOUD_VAULT_FAIL_FAST
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_AUTHENTICATION
+              value: KUBERNETES
+            - name: SPRING_CLOUD_VAULT_KUBERNETES_ROLE
+              value: vehicle-sales
+            - name: SPRING_CLOUD_VAULT_KUBERNETES_KUBERNETES_PATH
+              value: kubernetes
+            - name: SPRING_CLOUD_VAULT_KUBERNETES_SERVICE_ACCOUNT_TOKEN_FILE
+              value: /var/run/secrets/vault/token
+            - name: SPRING_CLOUD_VAULT_KV_ENABLED
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_KV_BACKEND
+              value: secret
+            - name: SPRING_CLOUD_VAULT_KV_BACKEND_VERSION
+              value: "2"
+          volumeMounts:
+            - name: vault-token
+              mountPath: /var/run/secrets/vault
+              readOnly: true
+      volumes:
+        - name: vault-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+                  audience: vault

@@ -105,3 +105,11 @@ test-results/
 # ------------------------------------------------------------------------------
 .agents/
 docs/architecture/service-blueprints/*.patch
+
+# ------------------------------------------------------------------------------
+# 8. Vault TLS private keys
+# ------------------------------------------------------------------------------clear
+infra/vault/certs/*.key
+infra/vault/certs/*.csr
+# Vault backups contain sensitive secrets
+backups/vault/
