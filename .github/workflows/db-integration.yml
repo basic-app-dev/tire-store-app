@@ -62,7 +62,21 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
-          ansible-galaxy collection install -r requirements.yml
+          for attempt in 1 2 3; do
+            if ansible-galaxy collection install -r requirements.yml; then
+              break
+            else
+              status=$?
+            fi
+
+            if (( attempt == 3 )); then
+              exit "$status"
+            fi
+
+            delay=$((attempt * 15))
+            echo "Ansible Galaxy install attempt $attempt failed (exit $status). Retrying in ${delay}s."
+            sleep "$delay"
+          done
 
       - name: Verify Docker
         run: docker info
@@ -134,7 +148,21 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
-          ansible-galaxy collection install -r requirements.yml
+          for attempt in 1 2 3; do
+            if ansible-galaxy collection install -r requirements.yml; then
+              break
+            else
+              status=$?
+            fi
+
+            if (( attempt == 3 )); then
+              exit "$status"
+            fi
+
+            delay=$((attempt * 15))
+            echo "Ansible Galaxy install attempt $attempt failed (exit $status). Retrying in ${delay}s."
+            sleep "$delay"
+          done
 
       - name: Verify Docker
         run: docker info
