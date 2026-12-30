@@ -57,12 +57,45 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install provisioning dependencies
+      - &install-provisioning-dependencies
+        name: Install provisioning dependencies
         working-directory: infra/postgre-provisioner
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
-          ansible-galaxy collection install -r requirements.yml
+
+          # Install the upstream 5.1.5 release commit directly from GitHub.
+          collection_source='git+https://github.com/ansible-collections/community.postgresql.git,b71ac53bb95a8d04686c103b02be80b358e6fd9b'
+          for attempt in 1 2 3; do
+            if ansible-galaxy collection install --force "$collection_source"; then
+              break
+            else
+              status=$?
+            fi
+
+            if (( attempt == 3 )); then
+              exit "$status"
+            fi
+
+            delay=$((attempt * 15))
+            echo "PostgreSQL collection install attempt $attempt failed (exit $status). Retrying in ${delay}s."
+            sleep "$delay"
+          done
+
+          ansible-galaxy collection list community.postgresql --format json | python -c '
+          import json
+          import sys
+
+          installed = json.load(sys.stdin)
+          versions = {
+              collections["community.postgresql"]["version"]
+              for collections in installed.values()
+              if "community.postgresql" in collections
+          }
+          if versions != {"5.1.5"}:
+              sys.exit(f"Expected community.postgresql 5.1.5, found {sorted(versions)}")
+          print("Verified community.postgresql 5.1.5")
+          '
 
       - name: Verify Docker
         run: docker info
@@ -129,12 +162,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install provisioning dependencies
-        working-directory: infra/postgre-provisioner
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
-          ansible-galaxy collection install -r requirements.yml
+      - *install-provisioning-dependencies
 
       - name: Verify Docker
         run: docker info
