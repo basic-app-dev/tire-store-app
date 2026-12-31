@@ -18,6 +18,10 @@ public final class EmployeeAuthorizationException extends RuntimeException {
         this.code = code;
     }
 
+    public static EmployeeAuthorizationException forbidden() {
+        return new EmployeeAuthorizationException(Code.FORBIDDEN);
+    }
+
     public Code getCode() {
         return code;
     }
